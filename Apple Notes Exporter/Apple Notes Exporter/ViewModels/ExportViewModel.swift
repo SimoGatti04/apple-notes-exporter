@@ -696,6 +696,27 @@ class ExportViewModel: ObservableObject {
     /// Export one note as a self-contained PDF into a user-selected folder.
     /// This is an opt-in app path; the existing tree, archive, sync, CLI and
     /// MCP routes continue to use `exportNotes` unchanged.
+    static let pdfAttachmentCardCSS = """
+    .ane-pdf-attachment-card { display: flex; align-items: center; gap: 10px; max-width: 420px; margin: 9px 0 12px; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 7px; background: #f8fafc; break-inside: avoid; page-break-inside: avoid; }
+    .ane-pdf-attachment-preview { display: block; width: auto; height: auto; max-width: 80px; max-height: 108px; margin: 0 !important; object-fit: contain; border: 1px solid #e5e7eb; border-radius: 3px; box-shadow: none !important; }
+    .ane-pdf-attachment-card figcaption { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 3px 8px; min-width: 0; }
+    .ane-pdf-attachment-icon { display: inline-block; padding: 2px 4px; border-radius: 3px; background: #b91c1c; color: white; font: 700 7pt -apple-system, sans-serif; }
+    .ane-pdf-attachment-name { overflow-wrap: anywhere; font-size: 9pt; font-weight: 600; }
+    .ane-pdf-attachment-status { grid-column: 1 / -1; color: #475569; font-size: 7pt; }
+    """
+
+    /// Generates raw semantic HTML (with inline base64 images) for a note so the
+    /// live `WKWebView` preview can re-classify and re-style in memory with zero DB reads.
+    func generateLivePreviewBodyHTML(for note: NotesNote) async throws -> String {
+        var config = configurations.pdf.htmlConfiguration
+        config.embedImagesInline = true
+        config.linkEmbeddedImages = false
+
+        let rawHTML = try await repository.generateHTML(forNoteId: note.id)
+        let base = rawHTML ?? ""
+        return base
+    }
+
     /// Render an in-memory PDF preview through the exact standalone-PDF path
     /// used by export, while keeping its temporary files and diagnostics isolated
     /// from the user's selected destination and from the active export model.
@@ -2038,7 +2059,7 @@ class ExportViewModel: ObservableObject {
                 // and pass zero to NSPrintInfo so it is applied exactly once.
                 embedPageMarginsInCSS: true,
                 showHeader: false,
-                customCSS: (activePDFPreset.map { PDFComponentClassifier.generateCSS(for: $0) + "\n" } ?? "") + """
+                customCSS: """
                 .ane-pdf-attachment-card { display: flex; align-items: center; gap: 10px; max-width: 420px; margin: 9px 0 12px; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 7px; background: #f8fafc; break-inside: avoid; page-break-inside: avoid; }
                 .ane-pdf-attachment-preview { display: block; width: auto; height: auto; max-width: 80px; max-height: 108px; margin: 0 !important; object-fit: contain; border: 1px solid #e5e7eb; border-radius: 3px; box-shadow: none !important; }
                 .ane-pdf-attachment-card figcaption { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 3px 8px; min-width: 0; }
@@ -2047,15 +2068,39 @@ class ExportViewModel: ObservableObject {
                 .ane-pdf-attachment-status { grid-column: 1 / -1; color: #475569; font-size: 7pt; }
                 """
             )
-            let finalBody = activePDFPreset.map {
-                PDFComponentClassifier.classifyHTML(processedHTML, rules: $0.rules)
-            } ?? processedHTML
+            if let preset = activePDFPreset {
+                let classifiedBody = PDFComponentClassifier.classifyHTML(processedHTML, rules: preset.rules)
+                let css = PDFComponentClassifier.generateCSS(for: preset) + "\n" + Self.pdfAttachmentCardCSS
+                let escapedTitle = note.title
+                    .replacingOccurrences(of: "&", with: "&amp;")
+                    .replacingOccurrences(of: "<", with: "&lt;")
+                    .replacingOccurrences(of: ">", with: "&gt;")
+                    .replacingOccurrences(of: "\"", with: "&quot;")
+                return """
+                <!DOCTYPE html>
+                <html lang="it">
+                <head>
+                <meta charset="utf-8">
+                <title>\(escapedTitle)</title>
+                <style id="ane-preset-css">
+                \(css)
+                </style>
+                </head>
+                <body>
+                <main class="ane-content" id="ane-content">
+                \(classifiedBody)
+                </main>
+                </body>
+                </html>
+                """
+            }
+
             return notePDFHTMLDocument(
                 title: note.title,
                 created: dateFormatter.string(from: note.creationDate),
                 modified: dateFormatter.string(from: note.modificationDate),
                 options: options,
-                body: finalBody
+                body: processedHTML
             )
         }
 

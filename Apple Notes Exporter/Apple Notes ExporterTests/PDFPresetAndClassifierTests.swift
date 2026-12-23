@@ -83,6 +83,22 @@ final class PDFPresetAndClassifierTests: XCTestCase {
         XCTAssertTrue(css.contains("font-size: 10.5pt"))
     }
 
+    func test_monostyleOverridesAreNotBlockedByImportant() {
+        var preset = PDFStylePreset.defaultOriginal
+        if let idx = preset.rules.firstIndex(where: { $0.name == "Monostile" }) {
+            preset.rules[idx].style.spaceBeforePt = 28
+            preset.rules[idx].style.spaceAfterPt = 32
+            preset.rules[idx].style.lineHeight = 2.1
+        }
+        let css = PDFComponentClassifier.generateCSS(for: preset)
+        XCTAssertTrue(css.contains("margin-top: 28pt"))
+        XCTAssertTrue(css.contains("margin-bottom: 32pt"))
+        XCTAssertTrue(css.contains("line-height: 2.1"))
+        // Only highlight color classes use !important; monostyle/component rules must not block overrides.
+        let monoSection = css.components(separatedBy: ".ane-highlight-yellow").first ?? ""
+        XCTAssertFalse(monoSection.contains("!important"))
+    }
+
     func test_classifierMatchesMonostyleAndHighlight() {
         let html = "<pre class=\"ane-monostyle\">let x = 1</pre><p><mark class=\"ane-highlight ane-highlight-yellow\">Importante</mark></p>"
         let tagged = PDFComponentClassifier.classifyHTML(html, rules: PDFStylePreset.defaultOriginal.rules)

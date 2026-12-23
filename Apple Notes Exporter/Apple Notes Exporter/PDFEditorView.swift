@@ -9,6 +9,7 @@
 import AppKit
 import PDFKit
 import SwiftUI
+import WebKit
 
 struct PDFEditorSheet: View {
     @ObservedObject var exportViewModel: ExportViewModel
@@ -26,9 +27,20 @@ struct PDFEditorSheet: View {
         var id: String { rawValue }
     }
 
+    enum PreviewMode: String, CaseIterable, Identifiable {
+        case live = "Rapida"
+        case paginatedPDF = "PDF paginato"
+
+        var id: String { rawValue }
+    }
+
+    @State private var previewMode: PreviewMode = .live
     @State private var selectedTab: InspectorTab = .global
     @State private var activeNoteIndex: Int = 0
     @State private var previewDocument: PDFDocument?
+    @State private var liveBodyHTML: String = ""
+    @State private var liveCSS: String = ""
+    @State private var rawHTMLByNoteID: [String: String] = [:]
     @State private var previewError: String?
     @State private var isRenderingPreview: Bool = false
     @State private var previewTask: Task<Void, Never>?
@@ -72,9 +84,12 @@ struct PDFEditorSheet: View {
             exportViewModel.skipPDFFileEmbeddingForPreview = false
         }
         .onChange(of: presetStore.workingPreset) { _ in
-            schedulePreviewRender(debounced: true)
+            schedulePreviewRender(debounced: previewMode == .paginatedPDF)
         }
         .onChange(of: activeNoteIndex) { _ in
+            schedulePreviewRender(debounced: false)
+        }
+        .onChange(of: previewMode) { _ in
             schedulePreviewRender(debounced: false)
         }
         .sheet(isPresented: $showSavePresetPrompt) {
@@ -100,6 +115,15 @@ struct PDFEditorSheet: View {
             }
 
             Spacer()
+
+            Picker("", selection: $previewMode) {
+                ForEach(PreviewMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: 190)
 
             if selectedNotes.count > 1 {
                 HStack(spacing: 6) {
@@ -172,31 +196,29 @@ struct PDFEditorSheet: View {
 
     private var previewPane: some View {
         ZStack(alignment: .topTrailing) {
-            if let document = previewDocument {
-                PDFKitPreviewRepresentable(document: document)
-            } else if let error = previewError {
-                VStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.largeTitle)
-                        .foregroundColor(.orange)
-                    Text(error)
-                        .font(.callout)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
+            if previewMode == .live {
+                if !liveBodyHTML.isEmpty {
+                    LiveHTMLPreviewRepresentable(
+                        bodyHTML: liveBodyHTML,
+                        css: liveCSS,
+                        margins: presetStore.workingPreset.global.margins
+                    )
+                } else if let error = previewError {
+                    previewErrorView(error)
+                } else {
+                    loadingView("Caricamento anteprima rapida…")
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                VStack(spacing: 8) {
-                    ProgressView()
-                    Text("Generazione anteprima…")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                if let document = previewDocument {
+                    PDFKitPreviewRepresentable(document: document)
+                } else if let error = previewError {
+                    previewErrorView(error)
+                } else {
+                    loadingView("Generazione PDF paginato…")
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            if isRenderingPreview && previewDocument != nil {
+            if isRenderingPreview && (previewMode == .paginatedPDF ? previewDocument != nil : !liveBodyHTML.isEmpty) {
                 HStack(spacing: 6) {
                     ProgressView()
                         .controlSize(.small)
@@ -211,6 +233,30 @@ struct PDFEditorSheet: View {
             }
         }
         .background(SwiftUI.Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func previewErrorView(_ message: String) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.largeTitle)
+                .foregroundColor(.orange)
+            Text(message)
+                .font(.callout)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func loadingView(_ text: String) -> some View {
+        VStack(spacing: 8) {
+            ProgressView()
+            Text(text)
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - Inspector Pane
@@ -875,6 +921,42 @@ struct PDFEditorSheet: View {
         exportViewModel.configurations.pdf.htmlConfiguration.marginUnit = .pt
         exportViewModel.configurations.pdf.attachmentMode = (preset.attachments.mode == .embedOnly) ? .embedOnly : .previewAndEmbed
 
+        // FAST PATH: Instant in-memory live HTML/CSS update (no WebKit print, no DB reload!)
+        if previewMode == .live {
+            previewError = nil
+            if let cachedRaw = rawHTMLByNoteID[note.id] {
+                liveBodyHTML = PDFComponentClassifier.classifyHTML(cachedRaw, rules: preset.rules)
+                liveCSS = PDFComponentClassifier.generateCSS(for: preset) + "\n" + ExportViewModel.pdfAttachmentCardCSS
+                isRenderingPreview = false
+                return
+            }
+
+            isRenderingPreview = true
+            previewTask = Task {
+                do {
+                    let raw = try await exportViewModel.generateLivePreviewBodyHTML(for: note)
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        guard self.previewGeneration == currentGeneration else { return }
+                        self.rawHTMLByNoteID[note.id] = raw
+                        self.liveBodyHTML = PDFComponentClassifier.classifyHTML(raw, rules: preset.rules)
+                        self.liveCSS = PDFComponentClassifier.generateCSS(for: preset) + "\n" + ExportViewModel.pdfAttachmentCardCSS
+                        self.isRenderingPreview = false
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    await MainActor.run {
+                        guard self.previewGeneration == currentGeneration else { return }
+                        self.previewError = error.localizedDescription
+                        self.isRenderingPreview = false
+                    }
+                }
+            }
+            return
+        }
+
+        // PAGINATED PDF PATH: Full WebKit print with clean preset CSS (no legacy !important conflicts)
         isRenderingPreview = true
         previewError = nil
 
@@ -932,5 +1014,111 @@ private struct PDFKitPreviewRepresentable: NSViewRepresentable {
         if nsView.document !== document {
             nsView.document = document
         }
+    }
+}
+
+private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
+    let bodyHTML: String
+    let css: String
+    let margins: PDFPageMargins
+
+    final class Coordinator {
+        var didLoadShell = false
+        var lastBodyHTML = ""
+        var lastCSS = ""
+        var lastMargins: PDFPageMargins?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.setValue(false, forKey: "drawsBackground")
+        let shell = Self.makeDocumentHTML(bodyHTML: bodyHTML, css: css, margins: margins)
+        webView.loadHTMLString(shell, baseURL: nil)
+        context.coordinator.didLoadShell = true
+        context.coordinator.lastBodyHTML = bodyHTML
+        context.coordinator.lastCSS = css
+        context.coordinator.lastMargins = margins
+        return webView
+    }
+
+    func updateNSView(_ webView: WKWebView, context: Context) {
+        let coord = context.coordinator
+        guard coord.didLoadShell else { return }
+
+        if coord.lastCSS != css || coord.lastMargins != margins {
+            let fullCSS = Self.sheetCSS(margins: margins) + "\n" + css
+            let escapedCSS = Self.jsStringLiteral(fullCSS)
+            webView.evaluateJavaScript("""
+                (function() {
+                    var el = document.getElementById('ane-preset-css');
+                    if (el) { el.textContent = \(escapedCSS); }
+                })();
+            """, completionHandler: nil)
+            coord.lastCSS = css
+            coord.lastMargins = margins
+        }
+
+        if coord.lastBodyHTML != bodyHTML {
+            let escapedBody = Self.jsStringLiteral(bodyHTML)
+            webView.evaluateJavaScript("""
+                (function() {
+                    var el = document.getElementById('ane-content');
+                    if (el) { el.innerHTML = \(escapedBody); }
+                })();
+            """, completionHandler: nil)
+            coord.lastBodyHTML = bodyHTML
+        }
+    }
+
+    private static func sheetCSS(margins: PDFPageMargins) -> String {
+        """
+        html, body {
+            background: #e5e7eb !important;
+            padding: 18px !important;
+            margin: 0 !important;
+        }
+        main.ane-content {
+            background: #ffffff;
+            box-shadow: 0 2px 12px rgba(0,0,0,0.12);
+            border-radius: 3px;
+            max-width: 760px;
+            min-height: 600px;
+            margin: 0 auto;
+            padding: \(margins.cssValue);
+            box-sizing: border-box;
+        }
+        """
+    }
+
+    private static func makeDocumentHTML(bodyHTML: String, css: String, margins: PDFPageMargins) -> String {
+        """
+        <!DOCTYPE html>
+        <html lang="it">
+        <head>
+        <meta charset="utf-8">
+        <style id="ane-preset-css">
+        \(sheetCSS(margins: margins))
+        \(css)
+        </style>
+        </head>
+        <body>
+        <main class="ane-content" id="ane-content">
+        \(bodyHTML)
+        </main>
+        </body>
+        </html>
+        """
+    }
+
+    private static func jsStringLiteral(_ value: String) -> String {
+        guard let data = try? JSONEncoder().encode([value]),
+              let json = String(data: data, encoding: .utf8),
+              json.count >= 2 else {
+            return "\"\""
+        }
+        return String(json.dropFirst().dropLast())
     }
 }
