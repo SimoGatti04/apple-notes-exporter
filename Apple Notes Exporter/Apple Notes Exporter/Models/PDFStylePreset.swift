@@ -63,6 +63,30 @@ enum PDFTextAlignment: String, Codable, CaseIterable, Identifiable, Equatable {
     }
 }
 
+enum PDFImageHorizontalAlignment: String, Codable, CaseIterable, Identifiable, Equatable {
+    case left = "left"
+    case center = "center"
+    case right = "right"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .left: return "Sinistra"
+        case .center: return "Centro"
+        case .right: return "Destra"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .left: return "align.horizontal.left"
+        case .center: return "align.horizontal.center"
+        case .right: return "align.horizontal.right"
+        }
+    }
+}
+
 struct PDFGlobalStyle: Codable, Equatable {
     var pageSize: PDFConfiguration.PageSize
     var orientation: PDFPageOrientation
@@ -74,11 +98,12 @@ struct PDFGlobalStyle: Codable, Equatable {
     var textAlignment: PDFTextAlignment
     var textColorHex: String
     var maxImageWidthPercent: Double
+    var imageAlignment: PDFImageHorizontalAlignment
 
     enum CodingKeys: String, CodingKey {
         case pageSize, orientation, margins, fontFamily, fontSizePt
         case lineHeight, paragraphSpacingPt, textAlignment, textColorHex
-        case maxImageWidthPercent
+        case maxImageWidthPercent, imageAlignment
     }
 
     init(
@@ -91,7 +116,8 @@ struct PDFGlobalStyle: Codable, Equatable {
         paragraphSpacingPt: Double,
         textAlignment: PDFTextAlignment = .left,
         textColorHex: String,
-        maxImageWidthPercent: Double = 100
+        maxImageWidthPercent: Double = 100,
+        imageAlignment: PDFImageHorizontalAlignment = .left
     ) {
         self.pageSize = pageSize
         self.orientation = orientation
@@ -103,6 +129,7 @@ struct PDFGlobalStyle: Codable, Equatable {
         self.textAlignment = textAlignment
         self.textColorHex = textColorHex
         self.maxImageWidthPercent = maxImageWidthPercent
+        self.imageAlignment = imageAlignment
     }
 
     init(from decoder: Decoder) throws {
@@ -117,6 +144,7 @@ struct PDFGlobalStyle: Codable, Equatable {
         textAlignment = try c.decodeIfPresent(PDFTextAlignment.self, forKey: .textAlignment) ?? .left
         textColorHex = try c.decode(String.self, forKey: .textColorHex)
         maxImageWidthPercent = try c.decodeIfPresent(Double.self, forKey: .maxImageWidthPercent) ?? 100
+        imageAlignment = try c.decodeIfPresent(PDFImageHorizontalAlignment.self, forKey: .imageAlignment) ?? .left
     }
 
     static let `default` = PDFGlobalStyle(
@@ -398,9 +426,14 @@ struct PDFStylePreset: Codable, Equatable, Identifiable {
     var rules: [ComponentRule]
     /// Per-image width percentage overrides keyed by `"<imageIndex>"` (e.g. `"0": 60`).
     var imageWidthOverrides: [String: Double]
+    /// Per-image fixed horizontal alignment overrides keyed by `"<imageIndex>"`.
+    var imageAlignmentOverrides: [String: PDFImageHorizontalAlignment]
+    /// Per-image manual horizontal offset overrides (`0...100` of remaining width) keyed by `"<imageIndex>"`.
+    var imageHorizontalOffsetOverrides: [String: Double]
 
     enum CodingKeys: String, CodingKey {
-        case id, name, isBuiltIn, global, attachments, rules, imageWidthOverrides
+        case id, name, isBuiltIn, global, attachments, rules
+        case imageWidthOverrides, imageAlignmentOverrides, imageHorizontalOffsetOverrides
     }
 
     init(
@@ -410,7 +443,9 @@ struct PDFStylePreset: Codable, Equatable, Identifiable {
         global: PDFGlobalStyle,
         attachments: PDFAttachmentSettings,
         rules: [ComponentRule],
-        imageWidthOverrides: [String: Double] = [:]
+        imageWidthOverrides: [String: Double] = [:],
+        imageAlignmentOverrides: [String: PDFImageHorizontalAlignment] = [:],
+        imageHorizontalOffsetOverrides: [String: Double] = [:]
     ) {
         self.id = id
         self.name = name
@@ -419,6 +454,8 @@ struct PDFStylePreset: Codable, Equatable, Identifiable {
         self.attachments = attachments
         self.rules = rules
         self.imageWidthOverrides = imageWidthOverrides
+        self.imageAlignmentOverrides = imageAlignmentOverrides
+        self.imageHorizontalOffsetOverrides = imageHorizontalOffsetOverrides
     }
 
     init(from decoder: Decoder) throws {
@@ -430,6 +467,15 @@ struct PDFStylePreset: Codable, Equatable, Identifiable {
         attachments = try c.decode(PDFAttachmentSettings.self, forKey: .attachments)
         rules = try c.decode([ComponentRule].self, forKey: .rules)
         imageWidthOverrides = try c.decodeIfPresent([String: Double].self, forKey: .imageWidthOverrides) ?? [:]
+        imageAlignmentOverrides = try c.decodeIfPresent([String: PDFImageHorizontalAlignment].self, forKey: .imageAlignmentOverrides) ?? [:]
+        imageHorizontalOffsetOverrides = try c.decodeIfPresent([String: Double].self, forKey: .imageHorizontalOffsetOverrides) ?? [:]
+    }
+
+    /// Union of all image indices that currently have any per-image override.
+    var customizedImageKeys: Set<String> {
+        Set(imageWidthOverrides.keys)
+            .union(imageAlignmentOverrides.keys)
+            .union(imageHorizontalOffsetOverrides.keys)
     }
 
     /// The single default starting preset ("Originale"), fully editable by the user.
@@ -556,6 +602,8 @@ final class PDFPresetStore: ObservableObject {
             || workingPreset.attachments != selectedPreset.attachments
             || workingPreset.rules != selectedPreset.rules
             || workingPreset.imageWidthOverrides != selectedPreset.imageWidthOverrides
+            || workingPreset.imageAlignmentOverrides != selectedPreset.imageAlignmentOverrides
+            || workingPreset.imageHorizontalOffsetOverrides != selectedPreset.imageHorizontalOffsetOverrides
     }
 
     init(storageURL: URL? = nil) {
@@ -601,7 +649,10 @@ final class PDFPresetStore: ObservableObject {
             isBuiltIn: false,
             global: workingPreset.global,
             attachments: workingPreset.attachments,
-            rules: workingPreset.rules
+            rules: workingPreset.rules,
+            imageWidthOverrides: workingPreset.imageWidthOverrides,
+            imageAlignmentOverrides: workingPreset.imageAlignmentOverrides,
+            imageHorizontalOffsetOverrides: workingPreset.imageHorizontalOffsetOverrides
         )
         presets.append(newPreset)
         selectedPresetID = newPreset.id

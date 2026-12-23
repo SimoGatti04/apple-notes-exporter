@@ -2402,6 +2402,11 @@ ane_attachment_data *ane_fetch_attachment(ane_db *db,
             free(media_uuid);
             free(media_filename);
         }
+        /* For PDF attachments (including public.pdf which classifies as default),
+         * try the real FallbackPDF file before falling back to a JPEG thumbnail. */
+        if (!result && (cls == ANE_UTI_PDF || (type_uti && strcmp(type_uti, "public.pdf") == 0))) {
+            result = ane_fetch_fallback_pdf(db, identifier, effective_acct);
+        }
         break;
     }
 

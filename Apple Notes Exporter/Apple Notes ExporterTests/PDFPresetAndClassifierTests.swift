@@ -239,6 +239,76 @@ final class PDFPresetAndClassifierTests: XCTestCase {
         XCTAssertTrue(css.contains("width: 45% !important"))
     }
 
+    func test_splitHTMLForInlineNUpPreservesOrderAndDropsEmptyFragments() {
+        let html = """
+        <p>Introduzione</p><p><!--ANE_PDF_NUP_SPLIT:pdf-1--></p><p>   </p><br><p>Testo centrale</p><!--ANE_PDF_NUP_SPLIT:pdf-2--><p></p><p>Conclusione</p>
+        """
+        let tokens = PDFComponentClassifier.splitHTMLForInlineNUp(html)
+        XCTAssertEqual(tokens.count, 5)
+        XCTAssertEqual(tokens[0], .html("<p>Introduzione</p>"))
+        XCTAssertEqual(tokens[1], .pdfAttachment("pdf-1"))
+        XCTAssertEqual(tokens[2], .html("<p>Testo centrale</p>"))
+        XCTAssertEqual(tokens[3], .pdfAttachment("pdf-2"))
+        XCTAssertEqual(tokens[4], .html("<p>Conclusione</p>"))
+    }
+
+    func test_inlineNUpCompositionKeepsParagraphOrder() throws {
+        let beforeDoc = PDFDocument(data: try makeSyntheticPDF(pageCount: 1))!
+        let attachmentSource = try makeSyntheticPDF(pageCount: 4)
+        let nUpData = try PDFAttachmentNUpRenderer.renderNUp(sourcePDFData: attachmentSource, pagesPerSheet: .four)
+        let nUpDoc = PDFDocument(data: nUpData)!
+        let afterDoc = PDFDocument(data: try makeSyntheticPDF(pageCount: 1))!
+
+        let merged = PDFDocument()
+        merged.insert(beforeDoc.page(at: 0)!, at: 0)
+        for i in 0..<nUpDoc.pageCount {
+            merged.insert(nUpDoc.page(at: i)!, at: merged.pageCount)
+        }
+        merged.insert(afterDoc.page(at: 0)!, at: merged.pageCount)
+
+        // [1 page text before] -> [1 N-up sheet for 4 pages @ 4-up] -> [1 page text after]
+        XCTAssertEqual(merged.pageCount, 3)
+    }
+
+    func test_presetBackwardCompatibleCodableAndImageAlignmentCSS() async throws {
+        var preset = PDFStylePreset.defaultOriginal
+        preset.global.imageAlignment = .center
+        preset.imageWidthOverrides["0"] = 60
+        preset.imageAlignmentOverrides["1"] = .right
+        preset.imageWidthOverrides["2"] = 50
+        preset.imageHorizontalOffsetOverrides["2"] = 50
+
+        let encoded = try JSONEncoder().encode(preset)
+        let decoded = try JSONDecoder().decode(PDFStylePreset.self, from: encoded)
+        XCTAssertEqual(decoded.global.imageAlignment, .center)
+        XCTAssertEqual(decoded.imageAlignmentOverrides["1"], .right)
+        XCTAssertEqual(decoded.imageHorizontalOffsetOverrides["2"], 50)
+        XCTAssertEqual(decoded.customizedImageKeys, Set(["0", "1", "2"]))
+
+        let css = PDFComponentClassifier.generateCSS(for: decoded)
+        XCTAssertTrue(css.contains("display: block;"))
+        XCTAssertTrue(css.contains("margin-left: auto; margin-right: auto;"))
+        XCTAssertTrue(css.contains("img[data-ane-img-index=\"1\"]"))
+        XCTAssertTrue(css.contains("margin-left: auto !important;\n    margin-right: 0 !important;"))
+        // Manual offset 50% of (100 - 50)% = 25%
+        XCTAssertTrue(css.contains("img[data-ane-img-index=\"2\"]"))
+        XCTAssertTrue(css.contains("margin-left: 25% !important;"))
+
+        // Verify saveAsNewPreset copies all image override dictionaries.
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ane-preset-align-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        let store = await MainActor.run { () -> PDFPresetStore in
+            let s = PDFPresetStore(storageURL: tempURL)
+            s.workingPreset = preset
+            return s
+        }
+        let saved = await MainActor.run { store.saveAsNewPreset(name: "Allineato") }
+        XCTAssertEqual(saved.imageWidthOverrides, preset.imageWidthOverrides)
+        XCTAssertEqual(saved.imageAlignmentOverrides, preset.imageAlignmentOverrides)
+        XCTAssertEqual(saved.imageHorizontalOffsetOverrides, preset.imageHorizontalOffsetOverrides)
+    }
+
     private func makeSyntheticPDF(pageCount: Int) throws -> Data {
         let data = NSMutableData()
         var mediaBox = CGRect(x: 0, y: 0, width: 400, height: 300)

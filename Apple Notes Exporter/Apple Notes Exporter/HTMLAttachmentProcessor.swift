@@ -51,6 +51,17 @@ class HTMLAttachmentProcessor {
     private var pdfPreviewDataByID: [String: Data] = [:]
     private var invalidPDFIDs: Set<String> = []
     private var pdfAttachmentMode: PDFAttachmentMode = .previewAndEmbed
+    private var emitInlinePDFSplitMarkers: Bool = false
+    private var showInlineNUpPreviewCards: Bool = false
+    private var inlineNUpPagesPerSheet: PDFPagesPerSheet = .four
+    private var pdfPageCountsByID: [String: Int] = [:]
+
+    static let inlinePDFSplitMarkerPrefix = "<!--ANE_PDF_NUP_SPLIT:"
+    static let inlinePDFSplitMarkerSuffix = "-->"
+
+    static func inlinePDFSplitMarker(for attachmentID: String) -> String {
+        "\(inlinePDFSplitMarkerPrefix)\(attachmentID)\(inlinePDFSplitMarkerSuffix)"
+    }
 
     init(database: OpaquePointer) {
         self.db = database
@@ -159,6 +170,33 @@ class HTMLAttachmentProcessor {
         return bitmap.representation(using: .png, properties: [:])
     }
 
+    private static func inlineNUpPreviewCardHTML(
+        filename: String,
+        pagesPerSheet: PDFPagesPerSheet,
+        pageCount: Int?,
+        previewData: Data?
+    ) -> String {
+        let previewHTML: String
+        if let previewData {
+            previewHTML = "<img class=\"ane-pdf-attachment-preview\" src=\"data:image/png;base64,\(previewData.base64EncodedString())\" alt=\"First-page preview of \(filename.htmlEscaped)\">"
+        } else {
+            previewHTML = ""
+        }
+        let pageText = pageCount.map { $0 == 1 ? "1 pagina" : "\($0) pagine" } ?? "PDF allegato"
+        let nUpLabel = pagesPerSheet.rawValue == 1 ? "1 pagina per foglio" : "\(pagesPerSheet.rawValue) pagine/slide per foglio"
+        let status = "<small class=\"ane-pdf-attachment-status\">\(pageText) · \(nUpLabel) · inserito vettorialmente qui nel PDF</small>"
+        return """
+        <figure class=\"ane-pdf-attachment-card ane-pdf-inline-nup-card\" data-ane-pdf-attachment=\"true\">
+            \(previewHTML)
+            <figcaption>
+                <span class=\"ane-pdf-attachment-icon\" aria-hidden=\"true\">PDF</span>
+                <span class=\"ane-pdf-attachment-name\">\(filename.htmlEscaped)</span>
+                \(status)
+            </figcaption>
+        </figure>
+        """
+    }
+
     private static func pdfAttachmentCardHTML(
         filename: String,
         mode: PDFAttachmentMode,
@@ -231,7 +269,11 @@ class HTMLAttachmentProcessor {
         verifiedPDFDataByID: [String: Data] = [:],
         pdfPreviewDataByID: [String: Data] = [:],
         invalidPDFIDs: Set<String> = [],
-        pdfAttachmentMode: PDFAttachmentMode = .previewAndEmbed
+        pdfAttachmentMode: PDFAttachmentMode = .previewAndEmbed,
+        emitInlinePDFSplitMarkers: Bool = false,
+        showInlineNUpPreviewCards: Bool = false,
+        inlineNUpPagesPerSheet: PDFPagesPerSheet = .four,
+        pdfPageCountsByID: [String: Int] = [:]
     ) -> String {
         // Store export directory for later use
         self.exportDirectory = exportDirectory
@@ -239,6 +281,10 @@ class HTMLAttachmentProcessor {
         self.pdfPreviewDataByID = pdfPreviewDataByID
         self.invalidPDFIDs = invalidPDFIDs
         self.pdfAttachmentMode = pdfAttachmentMode
+        self.emitInlinePDFSplitMarkers = emitInlinePDFSplitMarkers
+        self.showInlineNUpPreviewCards = showInlineNUpPreviewCards
+        self.inlineNUpPagesPerSheet = inlineNUpPagesPerSheet
+        self.pdfPageCountsByID = pdfPageCountsByID
         self.embeddedPDFInsertions.removeAll()
         self.unplaceablePDFAttachmentIDs.removeAll()
         self.incompleteAttachmentIDs.removeAll()
@@ -419,6 +465,19 @@ class HTMLAttachmentProcessor {
                         : nil
                     if !validPDF {
                         markIncomplete(attachment, reason: "the original bytes were preserved, but the attached PDF appears damaged or locked and may not open")
+                    }
+                    if validPDF && emitInlinePDFSplitMarkers {
+                        return Self.inlinePDFSplitMarker(for: uuid)
+                    }
+                    if validPDF && showInlineNUpPreviewCards {
+                        let preview = pdfPreviewDataByID[uuid] ?? Self.pdfPreviewData(from: data)
+                        let pageCount = pdfPageCountsByID[uuid] ?? PDFDocument(data: data)?.pageCount
+                        return Self.inlineNUpPreviewCardHTML(
+                            filename: filename,
+                            pagesPerSheet: inlineNUpPagesPerSheet,
+                            pageCount: pageCount,
+                            previewData: preview
+                        )
                     }
                     return Self.pdfAttachmentCardHTML(
                         filename: filename,

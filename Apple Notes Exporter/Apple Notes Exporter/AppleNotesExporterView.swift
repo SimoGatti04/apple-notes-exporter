@@ -90,8 +90,12 @@ struct AppleNotesExporterView: View {
         // directory. Multi-note export keeps the established folder/archive
         // planner and produces one PDF per note rather than merging them.
         Task {
-            if format == .pdf, selectedNotes.count == 1 {
-                await exportViewModel.exportSingleNotePDF(selectedNotes[0], toDirectory: destinationURL)
+            if format == .pdf && !exportViewModel.configurations.concatenateOutput {
+                if selectedNotes.count == 1 {
+                    await exportViewModel.exportSingleNotePDF(selectedNotes[0], toDirectory: destinationURL)
+                } else {
+                    await exportViewModel.exportMultipleStandalonePDFs(selectedNotes, toDirectory: destinationURL)
+                }
             } else {
                 await exportViewModel.exportNotes(
                     selectedNotes,

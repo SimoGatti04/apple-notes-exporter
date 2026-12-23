@@ -10,6 +10,82 @@ import Foundation
 
 enum PDFComponentClassifier {
 
+    // MARK: - Inline N-up HTML Splitting
+
+    enum InlineNUpToken: Equatable {
+        case html(String)
+        case pdfAttachment(String)
+    }
+
+    /// Splits a classified HTML body on `<!--ANE_PDF_NUP_SPLIT:<uuid>-->` markers in strict O(N) time,
+    /// discarding empty HTML fragments (whitespace, `<br>`, empty `<p></p>`) and unwrapping `<p>` around markers.
+    static func splitHTMLForInlineNUp(_ html: String) -> [InlineNUpToken] {
+        let prefix = "<!--ANE_PDF_NUP_SPLIT:"
+        let suffix = "-->"
+        guard html.contains(prefix) else {
+            return isVisuallyEmptyHTMLFragment(html) ? [] : [.html(html)]
+        }
+
+        var tokens: [InlineNUpToken] = []
+        var cursor = html.startIndex
+
+        while cursor < html.endIndex {
+            guard let startRange = html.range(of: prefix, range: cursor..<html.endIndex),
+                  let endRange = html.range(of: suffix, range: startRange.upperBound..<html.endIndex) else {
+                let tail = trimEmptyEdgeMarkup(String(html[cursor..<html.endIndex]))
+                if !isVisuallyEmptyHTMLFragment(tail) {
+                    tokens.append(.html(tail))
+                }
+                break
+            }
+
+            let leading = trimEmptyEdgeMarkup(stripTrailingEmptyOpenParagraph(String(html[cursor..<startRange.lowerBound])))
+            if !isVisuallyEmptyHTMLFragment(leading) {
+                tokens.append(.html(leading))
+            }
+
+            let attachmentID = String(html[startRange.upperBound..<endRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !attachmentID.isEmpty {
+                tokens.append(.pdfAttachment(attachmentID))
+            }
+
+            cursor = endRange.upperBound
+            if cursor < html.endIndex {
+                let remainder = html[cursor..<html.endIndex]
+                if remainder.hasPrefix("</p>") {
+                    cursor = html.index(cursor, offsetBy: 4)
+                }
+            }
+        }
+        return tokens
+    }
+
+    private static func trimEmptyEdgeMarkup(_ fragment: String) -> String {
+        var result = fragment.trimmingCharacters(in: .whitespacesAndNewlines)
+        let leadingPattern = #"^(?:<p(?:\s[^>]*)?>\s*</p>|<br\s*/?>|&nbsp;|\s)+"#
+        let trailingPattern = #"(?:<p(?:\s[^>]*)?>\s*</p>|<br\s*/?>|&nbsp;|\s)+$"#
+        result = result.replacingOccurrences(of: leadingPattern, with: "", options: [.regularExpression, .caseInsensitive])
+        result = result.replacingOccurrences(of: trailingPattern, with: "", options: [.regularExpression, .caseInsensitive])
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func stripTrailingEmptyOpenParagraph(_ fragment: String) -> String {
+        fragment.replacingOccurrences(
+            of: #"<p(?:\s[^>]*)?>\s*$"#,
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        )
+    }
+
+    private static func isVisuallyEmptyHTMLFragment(_ fragment: String) -> Bool {
+        let stripped = fragment
+            .replacingOccurrences(of: #"<p(?:\s[^>]*)?>\s*</p>"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: #"<br\s*/?>"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: "&nbsp;", with: "", options: [.caseInsensitive])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripped.isEmpty
+    }
+
     // MARK: - Public API
 
     /// Tags top-level semantic blocks in an HTML fragment with matching `ane-comp-<id>` classes.
@@ -186,7 +262,8 @@ enum PDFComponentClassifier {
             for raw in split.components(separatedBy: "\u{001F}") {
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { continue }
-                if trimmed.contains("data:image/") {
+                // Preserve inline N-up split markers verbatim without wrapping in <p>.
+                if trimmed.contains("data:image/") || trimmed.hasPrefix("<!--ANE_PDF_NUP_SPLIT:") {
                     output += trimmed
                 } else {
                     output += "<p>\(trimmed)</p>"
@@ -257,6 +334,13 @@ enum PDFComponentClassifier {
     static func generateCSS(for preset: PDFStylePreset) -> String {
         let g = preset.global
         let pageSizeCSS = pageSizeDeclaration(size: g.pageSize, orientation: g.orientation)
+        let globalImageMargins: String = {
+            switch g.imageAlignment {
+            case .left: return "margin-left: 0; margin-right: auto;"
+            case .center: return "margin-left: auto; margin-right: auto;"
+            case .right: return "margin-left: auto; margin-right: 0;"
+            }
+        }()
         var css = """
         @page {
             size: \(pageSizeCSS);
@@ -292,8 +376,10 @@ enum PDFComponentClassifier {
         }
 
         .ane-content img:not(.ane-pdf-attachment-preview) {
+            display: block;
             max-width: \(formatCSSNumber(g.maxImageWidthPercent))%;
             height: auto;
+            \(globalImageMargins)
         }
 
         .ane-content pre.ane-monostyle {
@@ -351,12 +437,40 @@ enum PDFComponentClassifier {
             }
         }
 
-        for (indexKey, widthPercent) in preset.imageWidthOverrides.sorted(by: { $0.key < $1.key }) {
-            let clamped = min(100, max(10, widthPercent))
+        for indexKey in preset.customizedImageKeys.sorted() {
+            var decls: [String] = []
+            let widthPercent = preset.imageWidthOverrides[indexKey].map { min(100, max(10, $0)) }
+            if let widthPercent {
+                decls.append("width: \(formatCSSNumber(widthPercent))% !important")
+                decls.append("max-width: 100% !important")
+                decls.append("height: auto !important")
+            }
+
+            if let manualOffset = preset.imageHorizontalOffsetOverrides[indexKey] {
+                let p = min(100, max(0, manualOffset))
+                let effectiveWidth = widthPercent ?? min(100, max(10, g.maxImageWidthPercent))
+                let marginLeftPct = p * (100.0 - effectiveWidth) / 100.0
+                decls.append("margin-left: \(formatCSSNumber(marginLeftPct))% !important")
+                decls.append("margin-right: auto !important")
+            } else if let alignment = preset.imageAlignmentOverrides[indexKey] {
+                switch alignment {
+                case .left:
+                    decls.append("margin-left: 0 !important")
+                    decls.append("margin-right: auto !important")
+                case .center:
+                    decls.append("margin-left: auto !important")
+                    decls.append("margin-right: auto !important")
+                case .right:
+                    decls.append("margin-left: auto !important")
+                    decls.append("margin-right: 0 !important")
+                }
+            }
+
+            guard !decls.isEmpty else { continue }
             css += "\n\n.ane-content img[data-ane-img-index=\"\(indexKey)\"] {\n"
-            css += "    width: \(formatCSSNumber(clamped))% !important;\n"
-            css += "    max-width: 100% !important;\n"
-            css += "    height: auto !important;\n"
+            for decl in decls {
+                css += "    \(decl);\n"
+            }
             css += "}"
         }
 

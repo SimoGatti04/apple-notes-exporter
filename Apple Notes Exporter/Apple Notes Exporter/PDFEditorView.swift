@@ -85,6 +85,7 @@ struct PDFEditorSheet: View {
     @State private var loadedLiveNoteID: String?
     @State private var liveCSS: String = ""
     @State private var rawHTMLByNoteID: [String: String] = [:]
+    @State private var rawHTMLAttachmentKeyByNoteID: [String: String] = [:]
     @State private var lastClassifiedNoteID: String?
     @State private var lastClassifiedSignatures: [ComponentRule.StructuralSignature] = []
     @State private var previewError: String?
@@ -319,11 +320,21 @@ struct PDFEditorSheet: View {
                         margins: presetStore.workingPreset.global.margins,
                         pageSize: presetStore.workingPreset.global.pageSize,
                         orientation: presetStore.workingPreset.global.orientation,
-                        onImageResized: { indexKey, widthPercent in
-                            if let widthPercent {
+                        onImageLayoutChanged: { change in
+                            switch change {
+                            case .resize(let indexKey, let widthPercent):
                                 presetStore.workingPreset.imageWidthOverrides[indexKey] = widthPercent
-                            } else {
+                            case .alignment(let indexKey, let alignment):
+                                presetStore.workingPreset.imageHorizontalOffsetOverrides.removeValue(forKey: indexKey)
+                                presetStore.workingPreset.imageAlignmentOverrides[indexKey] = alignment
+                            case .manualOffset(let indexKey, let widthPercent, let offsetPercent):
+                                presetStore.workingPreset.imageAlignmentOverrides.removeValue(forKey: indexKey)
+                                presetStore.workingPreset.imageWidthOverrides[indexKey] = widthPercent
+                                presetStore.workingPreset.imageHorizontalOffsetOverrides[indexKey] = offsetPercent
+                            case .reset(let indexKey):
                                 presetStore.workingPreset.imageWidthOverrides.removeValue(forKey: indexKey)
+                                presetStore.workingPreset.imageAlignmentOverrides.removeValue(forKey: indexKey)
+                                presetStore.workingPreset.imageHorizontalOffsetOverrides.removeValue(forKey: indexKey)
                             }
                         }
                     )
@@ -576,16 +587,30 @@ struct PDFEditorSheet: View {
                     step: 5,
                     unit: "%"
                 )
-                Text("In modalità Rapida puoi cliccare un'immagine e trascinare l'angolo in basso a destra per ridimensionarla singolarmente (doppio clic per ripristinarla).")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Allineamento immagini").font(.caption)
+                    Picker("", selection: $presetStore.workingPreset.global.imageAlignment) {
+                        ForEach(PDFImageHorizontalAlignment.allCases) { alignment in
+                            Image(systemName: alignment.systemImage)
+                                .help(alignment.displayName)
+                                .tag(alignment)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+                Text("In modalità Rapida clicca un'immagine per allinearla, spostarla orizzontalmente o ridimensionarla dall'angolo (doppio clic per ripristinare).")
                     .font(.caption2)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if !presetStore.workingPreset.imageWidthOverrides.isEmpty {
+                if !presetStore.workingPreset.customizedImageKeys.isEmpty {
                     Button {
                         presetStore.workingPreset.imageWidthOverrides.removeAll()
+                        presetStore.workingPreset.imageAlignmentOverrides.removeAll()
+                        presetStore.workingPreset.imageHorizontalOffsetOverrides.removeAll()
                     } label: {
                         Label(
-                            "Ripristina immagini personalizzate (\(presetStore.workingPreset.imageWidthOverrides.count))",
+                            "Ripristina immagini personalizzate (\(presetStore.workingPreset.customizedImageKeys.count))",
                             systemImage: "arrow.uturn.backward"
                         )
                     }
@@ -870,7 +895,7 @@ struct PDFEditorSheet: View {
                 attachmentModeDescription(
                     mode: .inlinePages,
                     title: "Pagine/slide inline (N-up)",
-                    detail: "Le pagine del PDF allegato vengono aggiunte in coda al documento, impaginate 1, 2, 4 o 6 per foglio. Opzionalmente mantiene anche il file originale incorporato."
+                    detail: "Le pagine del PDF allegato vengono inserite vettorialmente nella posizione dell'allegato tra i paragrafi (1, 2, 4 o 6 per foglio). Opzionalmente mantiene anche il file originale incorporato."
                 )
             }
             .padding(10)
@@ -1122,10 +1147,12 @@ struct PDFEditorSheet: View {
         // Never mutate `exportViewModel.configurations` during live tweaks (avoids cascading SwiftUI redraws & disk saves).
         if previewMode == .live {
             previewError = nil
+            let currentAttachmentKey = "\(preset.attachments.mode.rawValue)|\(preset.attachments.pagesPerSheet.rawValue)"
+            let attachmentModeChanged = (rawHTMLAttachmentKeyByNoteID[note.id] != currentAttachmentKey)
             let currentSignatures = preset.rules.map(\.structuralSignature)
-            let rulesChanged = (lastClassifiedNoteID != note.id) || (lastClassifiedSignatures != currentSignatures)
+            let rulesChanged = (lastClassifiedNoteID != note.id) || (lastClassifiedSignatures != currentSignatures) || attachmentModeChanged
 
-            if let cachedRaw = rawHTMLByNoteID[note.id] {
+            if !attachmentModeChanged, let cachedRaw = rawHTMLByNoteID[note.id] {
                 if !rulesChanged {
                     liveCSS = PDFComponentClassifier.generateCSS(for: preset) + "\n" + ExportViewModel.pdfAttachmentCardCSS
                     loadedLiveNoteID = note.id
@@ -1157,6 +1184,8 @@ struct PDFEditorSheet: View {
             }
 
             isRenderingPreview = true
+            exportViewModel.activePDFPreset = preset
+            exportViewModel.previewSessionCache = previewCache
             previewTask = Task {
                 do {
                     let raw = try await exportViewModel.generateLivePreviewBodyHTML(for: note)
@@ -1173,6 +1202,7 @@ struct PDFEditorSheet: View {
                     await MainActor.run {
                         guard self.previewGeneration == currentGeneration else { return }
                         self.rawHTMLByNoteID[note.id] = raw
+                        self.rawHTMLAttachmentKeyByNoteID[note.id] = currentAttachmentKey
                         self.liveBodyHTML = classified
                         self.loadedLiveNoteID = note.id
                         self.liveCSS = css
@@ -1356,12 +1386,19 @@ private struct PDFKitPreviewWithThumbnailsRepresentable: NSViewRepresentable {
 }
 
 private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
+    enum ImageLayoutChange {
+        case resize(index: String, widthPercent: Double)
+        case alignment(index: String, alignment: PDFImageHorizontalAlignment)
+        case manualOffset(index: String, widthPercent: Double, offsetPercent: Double)
+        case reset(index: String)
+    }
+
     let bodyHTML: String
     let css: String
     let margins: PDFPageMargins
     let pageSize: PDFConfiguration.PageSize
     let orientation: PDFPageOrientation
-    var onImageResized: ((String, Double?) -> Void)? = nil
+    var onImageLayoutChanged: ((ImageLayoutChange) -> Void)? = nil
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var isPageLoaded = false
@@ -1373,7 +1410,7 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
         var pendingMargins: PDFPageMargins?
         var pendingPageSize: CGSize?
         var pendingGeometryKey: String?
-        var onImageResized: ((String, Double?) -> Void)?
+        var onImageLayoutChanged: ((ImageLayoutChange) -> Void)?
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.name == "aneImageResize",
@@ -1381,13 +1418,31 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
                   let index = payload["index"] as? String else {
                 return
             }
-            let widthPercent = payload["widthPercent"] as? Double
+
+            let action = payload["action"] as? String
             DispatchQueue.main.async {
-                if let widthPercent {
-                    let clamped = min(100, max(10, widthPercent.rounded()))
-                    self.onImageResized?(index, clamped)
-                } else {
-                    self.onImageResized?(index, nil)
+                switch action {
+                case "reset":
+                    self.onImageLayoutChanged?(.reset(index: index))
+                case "alignment":
+                    if let raw = payload["alignment"] as? String,
+                       let align = PDFImageHorizontalAlignment(rawValue: raw) {
+                        self.onImageLayoutChanged?(.alignment(index: index, alignment: align))
+                    }
+                case "manualOffset":
+                    if let width = payload["widthPercent"] as? Double,
+                       let offset = payload["offsetPercent"] as? Double {
+                        let clampedWidth = min(100, max(10, width.rounded()))
+                        let clampedOffset = min(100, max(0, offset.rounded()))
+                        self.onImageLayoutChanged?(.manualOffset(index: index, widthPercent: clampedWidth, offsetPercent: clampedOffset))
+                    }
+                default:
+                    if let widthPercent = payload["widthPercent"] as? Double {
+                        let clamped = min(100, max(10, widthPercent.rounded()))
+                        self.onImageLayoutChanged?(.resize(index: index, widthPercent: clamped))
+                    } else {
+                        self.onImageLayoutChanged?(.reset(index: index))
+                    }
                 }
             }
         }
@@ -1452,7 +1507,7 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.userContentController.add(context.coordinator, name: "aneImageResize")
-        context.coordinator.onImageResized = onImageResized
+        context.coordinator.onImageLayoutChanged = onImageLayoutChanged
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
@@ -1472,7 +1527,7 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         let coord = context.coordinator
-        coord.onImageResized = onImageResized
+        coord.onImageLayoutChanged = onImageLayoutChanged
         if coord.lastCSS != css || coord.lastGeometryKey != geometryKey {
             coord.pendingCSS = css
             coord.pendingMargins = margins
@@ -1557,17 +1612,90 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
             new MutationObserver(fitSheet).observe(document.getElementById('ane-preset-css'), { childList: true, characterData: true, subtree: true });
             fitSheet();
 
-            // Word-like interactive click-and-drag corner resize for inline content images.
+            // Word-like interactive click-and-drag corner resize, fixed alignment toolbar, and X-axis drag.
             var selectedImg = null;
             var overlay = document.createElement('div');
             overlay.style.cssText = 'position:fixed;border:2px solid #2563eb;pointer-events:none;display:none;z-index:9999;box-sizing:border-box;';
+
+            var toolbar = document.createElement('div');
+            toolbar.style.cssText = 'position:absolute;left:50%;top:-34px;transform:translateX(-50%);background:#0f172a;color:#fff;padding:3px 4px;border-radius:6px;display:flex;gap:3px;pointer-events:auto;box-shadow:0 2px 8px rgba(0,0,0,0.25);white-space:nowrap;';
+            function makeToolbarBtn(label, title, onClick) {
+                var b = document.createElement('button');
+                b.type = 'button';
+                b.textContent = label;
+                b.title = title;
+                b.style.cssText = 'background:rgba(255,255,255,0.12);color:#fff;border:none;border-radius:4px;padding:3px 7px;font:600 10px -apple-system,sans-serif;cursor:pointer;';
+                b.addEventListener('click', function(ev) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    onClick();
+                });
+                return b;
+            }
+            var btnLeft = makeToolbarBtn('←', 'Allinea a sinistra', function() { applyAlignment('left'); });
+            var btnCenter = makeToolbarBtn('↔', 'Centra', function() { applyAlignment('center'); });
+            var btnRight = makeToolbarBtn('→', 'Allinea a destra', function() { applyAlignment('right'); });
+            var btnReset = makeToolbarBtn('↺', 'Ripristina immagine', function() { resetSelectedImage(); });
+            toolbar.appendChild(btnLeft);
+            toolbar.appendChild(btnCenter);
+            toolbar.appendChild(btnRight);
+            toolbar.appendChild(btnReset);
+
+            var moveGrip = document.createElement('div');
+            moveGrip.title = 'Trascina orizzontalmente';
+            moveGrip.style.cssText = 'position:absolute;left:50%;bottom:-7px;transform:translateX(-50%);width:28px;height:10px;background:#2563eb;border:2px solid #fff;border-radius:5px;cursor:ew-resize;pointer-events:auto;';
+
             var handle = document.createElement('div');
+            handle.title = 'Trascina per ridimensionare';
             handle.style.cssText = 'position:absolute;right:-6px;bottom:-6px;width:12px;height:12px;background:#fff;border:2px solid #2563eb;border-radius:2px;cursor:nwse-resize;pointer-events:auto;';
+
             var badge = document.createElement('div');
-            badge.style.cssText = 'position:absolute;right:8px;bottom:-22px;background:#1e293b;color:#fff;font:600 10px -apple-system,sans-serif;padding:2px 6px;border-radius:4px;display:none;white-space:nowrap;';
+            badge.style.cssText = 'position:absolute;right:8px;bottom:-24px;background:#1e293b;color:#fff;font:600 10px -apple-system,sans-serif;padding:2px 6px;border-radius:4px;display:none;white-space:nowrap;';
+
+            overlay.appendChild(toolbar);
+            overlay.appendChild(moveGrip);
             overlay.appendChild(handle);
             overlay.appendChild(badge);
             document.body.appendChild(overlay);
+
+            function postLayout(msg) {
+                if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.aneImageResize) {
+                    window.webkit.messageHandlers.aneImageResize.postMessage(msg);
+                }
+            }
+
+            function getSheetMetrics(img) {
+                var sheet = document.getElementById('ane-content');
+                var sheetStyle = window.getComputedStyle(sheet);
+                var zoom = parseFloat(sheet.style.zoom) || 1;
+                var innerWidth = Math.max(100, (sheet.getBoundingClientRect().width / zoom) - parseFloat(sheetStyle.paddingLeft) - parseFloat(sheetStyle.paddingRight));
+                var imgWidth = img.getBoundingClientRect().width / zoom;
+                var widthPct = Math.round(Math.min(100, Math.max(10, (imgWidth / innerWidth) * 100)));
+                return { sheet: sheet, zoom: zoom, innerWidth: innerWidth, imgWidth: imgWidth, widthPct: widthPct };
+            }
+
+            function applyAlignment(align) {
+                if (!selectedImg) return;
+                selectedImg.style.marginLeft = (align === 'left') ? '0' : 'auto';
+                selectedImg.style.marginRight = (align === 'right') ? '0' : 'auto';
+                var idx = selectedImg.getAttribute('data-ane-img-index');
+                if (idx !== null) {
+                    postLayout({ index: idx, action: 'alignment', alignment: align });
+                }
+                setTimeout(positionOverlay, 20);
+            }
+
+            function resetSelectedImage() {
+                if (!selectedImg) return;
+                selectedImg.style.width = '';
+                selectedImg.style.marginLeft = '';
+                selectedImg.style.marginRight = '';
+                var idx = selectedImg.getAttribute('data-ane-img-index');
+                if (idx !== null) {
+                    postLayout({ index: idx, action: 'reset' });
+                }
+                setTimeout(positionOverlay, 20);
+            }
 
             function positionOverlay() {
                 if (!selectedImg || !selectedImg.isConnected) { overlay.style.display = 'none'; return; }
@@ -1580,7 +1708,7 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
             }
 
             document.addEventListener('click', function(e) {
-                if (e.target === handle) return;
+                if (e.target === handle || e.target === moveGrip || toolbar.contains(e.target)) return;
                 if (e.target.tagName === 'IMG' && !e.target.classList.contains('ane-pdf-attachment-preview') && e.target.hasAttribute('data-ane-img-index')) {
                     selectedImg = e.target;
                     positionOverlay();
@@ -1592,37 +1720,77 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
 
             document.addEventListener('dblclick', function(e) {
                 if (e.target.tagName === 'IMG' && e.target.hasAttribute('data-ane-img-index')) {
-                    e.target.style.width = '';
-                    var idx = e.target.getAttribute('data-ane-img-index');
-                    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.aneImageResize) {
-                        window.webkit.messageHandlers.aneImageResize.postMessage({ index: idx, widthPercent: null });
-                    }
-                    setTimeout(positionOverlay, 20);
+                    selectedImg = e.target;
+                    resetSelectedImage();
                 }
             });
 
             window.addEventListener('scroll', positionOverlay, true);
             window.addEventListener('resize', positionOverlay);
+            new MutationObserver(function() { setTimeout(positionOverlay, 10); }).observe(document.getElementById('ane-preset-css'), { childList: true, characterData: true, subtree: true });
 
+            // Horizontal-only manual drag with gentle magnetic snap at 50% center.
+            moveGrip.addEventListener('mousedown', function(e) {
+                if (!selectedImg) return;
+                e.preventDefault();
+                e.stopPropagation();
+                var m = getSheetMetrics(selectedImg);
+                var startX = e.clientX;
+                var startMarginLeft = parseFloat(window.getComputedStyle(selectedImg).marginLeft) || 0;
+                var maxMargin = Math.max(0, m.innerWidth - m.imgWidth);
+                var lastOffsetPct = maxMargin > 0 ? Math.round((startMarginLeft / maxMargin) * 100) : 0;
+
+                badge.textContent = lastOffsetPct === 50 ? '50% · Centro' : lastOffsetPct + '%';
+                badge.style.display = 'block';
+
+                function onMove(ev) {
+                    if (maxMargin <= 0) return;
+                    var delta = (ev.clientX - startX) / m.zoom;
+                    var nextMargin = Math.min(maxMargin, Math.max(0, startMarginLeft + delta));
+                    var pct = (nextMargin / maxMargin) * 100;
+                    if (Math.abs(pct - 50) <= 2) {
+                        pct = 50;
+                        nextMargin = maxMargin * 0.5;
+                    }
+                    lastOffsetPct = Math.round(pct);
+                    var marginLeftPct = (pct * (100 - m.widthPct)) / 100;
+                    selectedImg.style.width = m.widthPct + '%';
+                    selectedImg.style.marginLeft = marginLeftPct + '%';
+                    selectedImg.style.marginRight = 'auto';
+                    badge.textContent = lastOffsetPct === 50 ? '50% · Centro' : lastOffsetPct + '%';
+                    positionOverlay();
+                }
+
+                function onUp() {
+                    document.removeEventListener('mousemove', onMove);
+                    document.removeEventListener('mouseup', onUp);
+                    badge.style.display = 'none';
+                    var idx = selectedImg.getAttribute('data-ane-img-index');
+                    if (idx !== null) {
+                        postLayout({ index: idx, action: 'manualOffset', widthPercent: m.widthPct, offsetPercent: lastOffsetPct });
+                    }
+                }
+
+                document.addEventListener('mousemove', onMove);
+                document.addEventListener('mouseup', onUp);
+            });
+
+            // Corner resize drag handle.
             handle.addEventListener('mousedown', function(e) {
                 if (!selectedImg) return;
                 e.preventDefault();
                 e.stopPropagation();
                 var startX = e.clientX;
-                var startRect = selectedImg.getBoundingClientRect();
-                var sheet = document.getElementById('ane-content');
-                var sheetStyle = window.getComputedStyle(sheet);
-                var zoom = parseFloat(sheet.style.zoom) || 1;
-                var innerWidth = Math.max(100, (sheet.getBoundingClientRect().width / zoom) - parseFloat(sheetStyle.paddingLeft) - parseFloat(sheetStyle.paddingRight));
-                var startWidth = startRect.width / zoom;
-                var lastPct = Math.round(Math.min(100, Math.max(10, (startWidth / innerWidth) * 100)));
+                var m = getSheetMetrics(selectedImg);
+                var startWidth = m.imgWidth;
+                var lastPct = m.widthPct;
                 badge.textContent = lastPct + '%';
                 badge.style.display = 'block';
 
                 function onMove(ev) {
-                    var delta = (ev.clientX - startX) / zoom;
+                    var delta = (ev.clientX - startX) / m.zoom;
                     var nextWidth = Math.max(40, startWidth + delta);
-                    lastPct = Math.round(Math.min(100, Math.max(10, (nextWidth / innerWidth) * 100)));
+                    lastPct = Math.round(Math.min(100, Math.max(10, (nextWidth / m.innerWidth) * 100)));
                     selectedImg.style.width = lastPct + '%';
                     selectedImg.style.height = 'auto';
                     badge.textContent = lastPct + '%';
@@ -1634,8 +1802,8 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
                     document.removeEventListener('mouseup', onUp);
                     badge.style.display = 'none';
                     var idx = selectedImg.getAttribute('data-ane-img-index');
-                    if (idx !== null && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.aneImageResize) {
-                        window.webkit.messageHandlers.aneImageResize.postMessage({ index: idx, widthPercent: lastPct });
+                    if (idx !== null) {
+                        postLayout({ index: idx, action: 'resize', widthPercent: lastPct });
                     }
                 }
 

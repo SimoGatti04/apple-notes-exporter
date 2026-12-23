@@ -332,10 +332,28 @@ class DatabaseNotesRepository: NotesRepository, @unchecked Sendable {
                             attachments = rawAttachments.compactMap { att in
                                 let owns = ane_validate_attachment_owner(db, att.id, n.pk)
                                 guard owns != 0 else { return nil }
+                                var resolvedFilename: String? = att.filepath
+                                if let metaPtr = ane_lookup_attachment(db, att.id) {
+                                    let meta = metaPtr.pointee
+                                    let candidates: [UnsafeMutablePointer<CChar>?] = [
+                                        meta.media_filename,
+                                        meta.filename,
+                                        meta.user_title
+                                    ]
+                                    for cStr in candidates {
+                                        if let cStr {
+                                            let s = String(cString: cStr).trimmingCharacters(in: .whitespacesAndNewlines)
+                                            if !s.isEmpty {
+                                                resolvedFilename = s
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
                                 return NotesAttachment(
                                     id: att.id,
                                     typeUTI: att.typeUTI,
-                                    filename: att.filepath
+                                    filename: resolvedFilename
                                 )
                             }
                         }

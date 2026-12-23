@@ -25,13 +25,33 @@ final class PDFPreviewSessionCache {
         let presetJSON: Data
     }
 
+    struct VerifiedPDFBundle {
+        var verifiedDataByID: [String: Data]
+        var previewDataByID: [String: Data]
+        var invalidPDFIDs: Set<String>
+        var incompleteAttachmentIDs: Set<String>
+        var pageCountsByID: [String: Int]
+        var filenamesByID: [String: String]
+    }
+
     private let maxRenderedEntries: Int
     private var nUpCache: [NUpKey: Data] = [:]
     private var renderedCache: [RenderedPDFKey: Data] = [:]
     private var renderedOrder: [RenderedPDFKey] = []
+    private var verifiedPDFCache: [String: VerifiedPDFBundle] = [:]
 
     init(maxRenderedEntries: Int = 10) {
         self.maxRenderedEntries = max(1, maxRenderedEntries)
+    }
+
+    // MARK: - Verified PDF attachment metadata cache (per note)
+
+    func verifiedPDFs(for noteID: String) -> VerifiedPDFBundle? {
+        verifiedPDFCache[noteID]
+    }
+
+    func storeVerifiedPDFs(_ bundle: VerifiedPDFBundle, for noteID: String) {
+        verifiedPDFCache[noteID] = bundle
     }
 
     // MARK: - N-up cache
@@ -96,6 +116,7 @@ final class PDFPreviewSessionCache {
         nUpCache.removeAll()
         renderedCache.removeAll()
         renderedOrder.removeAll()
+        verifiedPDFCache.removeAll()
     }
 
     private func makeRenderedKey(noteID: String, preset: PDFStylePreset?) -> RenderedPDFKey? {

@@ -313,6 +313,9 @@ class ExportViewModel: ObservableObject {
     private var flatPDFVerifiedDataByID: [String: Data] = [:]
     private var flatPDFPreviewDataByID: [String: Data] = [:]
     private var flatPDFInvalidPDFIDs: Set<String> = []
+    private var flatPDFPageCountsByID: [String: Int] = [:]
+    private var emitInlinePDFSplitMarkersForCurrentRender: Bool = false
+    private var showInlineNUpPreviewCardsForCurrentRender: Bool = false
     private var flatPDFInsertions: [PDFHTMLAttachmentInsertion] = []
 
     /// WebViews currently owned by structured PDF rendering tasks. Cancellation
@@ -711,6 +714,156 @@ class ExportViewModel: ObservableObject {
     .ane-pdf-attachment-status { grid-column: 1 / -1; color: #475569; font-size: 7pt; }
     """
 
+    /// Fetches, validates, and caches PDF attachment bytes/thumbnails/page-counts for a note
+    /// off `@MainActor`, reusing `previewSessionCache` across both Rapida and PDF paginato.
+    private func loadVerifiedPDFBundle(
+        for note: NotesNote,
+        needPreviews: Bool
+    ) async throws -> PDFPreviewSessionCache.VerifiedPDFBundle {
+        if let cached = previewSessionCache?.verifiedPDFs(for: note.id) {
+            if !needPreviews || cached.verifiedDataByID.keys.allSatisfy({ cached.invalidPDFIDs.contains($0) || cached.previewDataByID[$0] != nil }) {
+                return cached
+            }
+        }
+
+        let pdfAttachments = note.attachments.filter { HTMLAttachmentProcessor.isPDFType($0.typeUTI) }
+        var bundle = PDFPreviewSessionCache.VerifiedPDFBundle(
+            verifiedDataByID: [:],
+            previewDataByID: [:],
+            invalidPDFIDs: [],
+            incompleteAttachmentIDs: [],
+            pageCountsByID: [:],
+            filenamesByID: [:]
+        )
+
+        var totalPDFBytes = 0
+        for attachment in pdfAttachments {
+            try Task.checkCancellation()
+            if shouldCancel { throw CancellationError() }
+            let name = attachment.filename ?? attachment.name
+            bundle.filenamesByID[attachment.id] = name
+            do {
+                let data = try await repository.fetchAttachment(id: attachment.id, ownedByNoteID: note.id)
+                guard data.count <= PDFEmbeddedFileWriter.maximumAttachmentBytes else {
+                    bundle.incompleteAttachmentIDs.insert(attachment.id)
+                    log("⚠︎ PDF attachment ‘\(name)’ exceeds the per-file limit and will appear as an unavailable reference.")
+                    continue
+                }
+                let total = totalPDFBytes.addingReportingOverflow(data.count)
+                guard !total.overflow, total.partialValue <= PDFEmbeddedFileWriter.maximumTotalAttachmentBytes else {
+                    bundle.incompleteAttachmentIDs.insert(attachment.id)
+                    log("⚠︎ PDF attachment ‘\(name)’ exceeds the combined attachment limit and will appear as an unavailable reference.")
+                    continue
+                }
+                totalPDFBytes = total.partialValue
+                bundle.verifiedDataByID[attachment.id] = data
+
+                let validation = await Task.detached(priority: .userInitiated) { () -> (isValid: Bool, pageCount: Int, preview: Data?) in
+                    guard let document = PDFDocument(data: data), !document.isLocked, document.pageCount > 0 else {
+                        return (false, 0, nil)
+                    }
+                    let thumb = needPreviews ? HTMLAttachmentProcessor.pdfPreviewData(from: data) : nil
+                    return (true, document.pageCount, thumb)
+                }.value
+
+                if validation.isValid {
+                    bundle.pageCountsByID[attachment.id] = validation.pageCount
+                    if let preview = validation.preview {
+                        bundle.previewDataByID[attachment.id] = preview
+                    }
+                } else {
+                    bundle.invalidPDFIDs.insert(attachment.id)
+                    bundle.incompleteAttachmentIDs.insert(attachment.id)
+                    log("⚠︎ PDF attachment ‘\(name)’ appears damaged or locked; its original bytes will be preserved without a preview.")
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                bundle.incompleteAttachmentIDs.insert(attachment.id)
+                log("⚠︎ PDF attachment ‘\(name)’ is missing or could not be read; an unavailable reference will remain in the note.")
+            }
+        }
+
+        previewSessionCache?.storeVerifiedPDFs(bundle, for: note.id)
+        return bundle
+    }
+
+    /// Exports multiple notes as individual standalone PDFs using the active preset,
+    /// inline N-up composition, and embedded file writer for every note.
+    func exportMultipleStandalonePDFs(
+        _ notes: [NotesNote],
+        toDirectory destinationDirectory: URL
+    ) async {
+        shouldCancel = false
+        exportLog = []
+        failedNotesCount = 0
+        failedAttachmentsCount = 0
+        exportState = .exporting(ExportProgress(current: 0, total: notes.count, message: "Esportazione di \(notes.count) PDF…"))
+
+        let folderOrg = configurations.folderOrganization
+        var folderPathByNoteID: [String: [String]] = [:]
+        if folderOrg == .asInNotes,
+           let hierarchy = try? await repository.fetchHierarchy(sortBy: .name, foldersOnTop: true) {
+            func collect(node: NotesHierarchy.FolderNode, prefix: [String]) {
+                let nextPrefix = prefix + [Self.safeFlatPDFBaseName(node.folder.name)]
+                for n in node.notes {
+                    folderPathByNoteID[n.id] = nextPrefix
+                }
+                for child in node.subfolders {
+                    collect(node: child, prefix: nextPrefix)
+                }
+            }
+            for accountNode in hierarchy.accounts {
+                let acctPrefix = [Self.safeFlatPDFBaseName(accountNode.account.name)]
+                for folderNode in accountNode.folders {
+                    collect(node: folderNode, prefix: acctPrefix)
+                }
+            }
+        }
+
+        var completed = 0
+        var successfulNotes = 0
+        var totalFailedNotes = 0
+        var totalFailedAttachments = 0
+
+        for note in notes {
+            if shouldCancel || Task.isCancelled {
+                exportState = .cancelled
+                return
+            }
+
+            let targetDirectory: URL
+            if folderOrg == .asInNotes, let components = folderPathByNoteID[note.id], !components.isEmpty {
+                targetDirectory = components.reduce(destinationDirectory) { $0.appendingPathComponent($1, isDirectory: true) }
+                try? FileManager.default.createDirectory(at: targetDirectory, withIntermediateDirectories: true)
+            } else {
+                targetDirectory = destinationDirectory
+            }
+
+            await exportSingleNotePDF(note, toDirectory: targetDirectory)
+            if failedNotesCount == 0 {
+                successfulNotes += 1
+            }
+            totalFailedNotes += failedNotesCount
+            totalFailedAttachments += failedAttachmentsCount
+            completed += 1
+            exportState = .exporting(ExportProgress(
+                current: completed,
+                total: notes.count,
+                message: "Esportata \(completed) di \(notes.count): \(note.title)"
+            ))
+        }
+
+        failedNotesCount = totalFailedNotes
+        failedAttachmentsCount = totalFailedAttachments
+        exportState = .completed(ExportStatistics(
+            successfulNotes: successfulNotes,
+            failedNotes: totalFailedNotes,
+            failedAttachments: totalFailedAttachments,
+            completionDate: Date()
+        ))
+    }
+
     /// Generates processed semantic HTML body (identical to the standalone PDF pipeline:
     /// inline base64 images, tables, PDF attachment cards, link cards) once per note so
     /// the live `WKWebView` preview stays faithful to the paginated PDF while updating instantaneously.
@@ -723,6 +876,35 @@ class ExportViewModel: ObservableObject {
             attributes: [.posixPermissions: 0o700]
         )
         defer { try? FileManager.default.removeItem(at: staging) }
+
+        let mode = activePDFPreset?.attachments.mode ?? .previewCardAndEmbed
+        let needPDFThumbnails = (mode == .previewCardAndEmbed || mode == .inlinePages)
+        let bundle = try await loadVerifiedPDFBundle(for: note, needPreviews: needPDFThumbnails)
+
+        let previousVerified = flatPDFVerifiedDataByID
+        let previousPreviews = flatPDFPreviewDataByID
+        let previousInvalid = flatPDFInvalidPDFIDs
+        let previousPageCounts = flatPDFPageCountsByID
+        let previousSplitFlag = emitInlinePDFSplitMarkersForCurrentRender
+        let previousPreviewCardFlag = showInlineNUpPreviewCardsForCurrentRender
+        let previousAttachmentMode = configurations.pdf.attachmentMode
+        defer {
+            flatPDFVerifiedDataByID = previousVerified
+            flatPDFPreviewDataByID = previousPreviews
+            flatPDFInvalidPDFIDs = previousInvalid
+            flatPDFPageCountsByID = previousPageCounts
+            emitInlinePDFSplitMarkersForCurrentRender = previousSplitFlag
+            showInlineNUpPreviewCardsForCurrentRender = previousPreviewCardFlag
+            configurations.pdf.attachmentMode = previousAttachmentMode
+        }
+
+        flatPDFVerifiedDataByID = bundle.verifiedDataByID
+        flatPDFPreviewDataByID = bundle.previewDataByID
+        flatPDFInvalidPDFIDs = bundle.invalidPDFIDs
+        flatPDFPageCountsByID = bundle.pageCountsByID
+        emitInlinePDFSplitMarkersForCurrentRender = false
+        showInlineNUpPreviewCardsForCurrentRender = (mode == .inlinePages)
+        configurations.pdf.attachmentMode = (mode == .previewCardAndEmbed) ? .previewAndEmbed : .embedOnly
 
         var attachmentPaths: [String: String] = [:]
         let inlineImageAttachments = note.attachments.filter {
@@ -987,66 +1169,119 @@ class ExportViewModel: ObservableObject {
             )
 
             let stagedPDF = staging.appendingPathComponent("rendered.pdf")
-            log("Rendering standalone PDF...")
-            let paginatedHTML = pdfHTMLWithPageGeometry(html, pageSize: pageSizeCG)
-            try await renderPDFHTML(
-                paginatedHTML,
-                to: stagedPDF,
-                pageSize: pageSizeCG,
-                margins: NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
-            )
-
             var stagedPDFForDelivery = stagedPDF
-            if let preset = activePDFPreset,
-               preset.attachments.mode == .inlinePages,
-               !flatPDFInsertions.isEmpty {
-                try Task.checkCancellation()
-                if shouldCancel { throw CancellationError() }
-                if let mergedDocument = PDFDocument(url: stagedPDFForDelivery) {
-                    var appendedPages = 0
-                    var renderedAttachmentIDs = Set<String>()
-                    for insertion in flatPDFInsertions where renderedAttachmentIDs.insert(insertion.attachmentID).inserted {
-                        let cachedNUp = previewSessionCache?.nUpData(
-                            for: insertion.attachmentID,
-                            pagesPerSheet: preset.attachments.pagesPerSheet,
-                            sheetSize: pageSizeCG
+            let shouldSplitInlineNUp = activePDFPreset?.attachments.mode == .inlinePages
+                && html.contains(HTMLAttachmentProcessor.inlinePDFSplitMarkerPrefix)
+
+            if shouldSplitInlineNUp, let preset = activePDFPreset {
+                log("Rendering standalone PDF with inline N-up PDF attachments...")
+                let headPrefix: String
+                let bodyContent: String
+                if let mainStart = html.range(of: "<main class=\"ane-content\" id=\"ane-content\">"),
+                   let mainEnd = html.range(of: "</main>", options: .backwards, range: mainStart.upperBound..<html.endIndex) {
+                    headPrefix = String(html[..<mainStart.lowerBound])
+                    bodyContent = String(html[mainStart.upperBound..<mainEnd.lowerBound])
+                } else {
+                    headPrefix = ""
+                    bodyContent = html
+                }
+
+                let tokens = PDFComponentClassifier.splitHTMLForInlineNUp(bodyContent)
+                let composedDocument = PDFDocument()
+                var insertionsByID: [String: PDFHTMLAttachmentInsertion] = [:]
+                for insertion in flatPDFInsertions where insertionsByID[insertion.attachmentID] == nil {
+                    insertionsByID[insertion.attachmentID] = insertion
+                }
+
+                var partIndex = 0
+                var insertedNUpPages = 0
+                for token in tokens {
+                    try Task.checkCancellation()
+                    if shouldCancel { throw CancellationError() }
+
+                    switch token {
+                    case .html(let fragment):
+                        let partHTML = headPrefix.isEmpty
+                            ? fragment
+                            : "\(headPrefix)<main class=\"ane-content\" id=\"ane-content\">\(fragment)</main></body></html>"
+                        let partURL = staging.appendingPathComponent("part-\(partIndex).pdf")
+                        partIndex += 1
+                        let paginatedPart = pdfHTMLWithPageGeometry(partHTML, pageSize: pageSizeCG)
+                        try await renderPDFHTML(
+                            paginatedPart,
+                            to: partURL,
+                            pageSize: pageSizeCG,
+                            margins: NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
                         )
-                        let nUpData: Data
-                        if let cachedNUp {
-                            nUpData = cachedNUp
-                        } else if let rendered = try? PDFAttachmentNUpRenderer.renderNUp(
-                            sourcePDFData: insertion.data,
-                            pagesPerSheet: preset.attachments.pagesPerSheet,
-                            sheetSize: pageSizeCG
-                        ) {
-                            nUpData = rendered
-                            previewSessionCache?.storeNUpData(
-                                rendered,
+                        if let partDoc = PDFDocument(url: partURL) {
+                            for idx in 0..<partDoc.pageCount {
+                                if let page = partDoc.page(at: idx) {
+                                    composedDocument.insert(page, at: composedDocument.pageCount)
+                                }
+                            }
+                        }
+
+                    case .pdfAttachment(let attachmentID):
+                        guard let insertion = insertionsByID[attachmentID] else {
+                            flatPDFIncompleteAttachmentIDs.insert(attachmentID)
+                            log("⚠︎ Inline N-up attachment '\(attachmentID)' was missing from verified insertions.")
+                            continue
+                        }
+                        do {
+                            let nUpData: Data
+                            if let cached = previewSessionCache?.nUpData(
                                 for: insertion.attachmentID,
                                 pagesPerSheet: preset.attachments.pagesPerSheet,
                                 sheetSize: pageSizeCG
-                            )
-                        } else {
-                            continue
-                        }
-                        guard let nUpDoc = PDFDocument(data: nUpData) else {
-                            continue
-                        }
-                        for idx in 0..<nUpDoc.pageCount {
-                            if let page = nUpDoc.page(at: idx) {
-                                mergedDocument.insert(page, at: mergedDocument.pageCount)
-                                appendedPages += 1
+                            ) {
+                                nUpData = cached
+                            } else {
+                                let rendered = try await Task.detached(priority: .userInitiated) {
+                                    try PDFAttachmentNUpRenderer.renderNUp(
+                                        sourcePDFData: insertion.data,
+                                        pagesPerSheet: preset.attachments.pagesPerSheet,
+                                        sheetSize: pageSizeCG
+                                    )
+                                }.value
+                                previewSessionCache?.storeNUpData(
+                                    rendered,
+                                    for: insertion.attachmentID,
+                                    pagesPerSheet: preset.attachments.pagesPerSheet,
+                                    sheetSize: pageSizeCG
+                                )
+                                nUpData = rendered
                             }
-                        }
-                    }
-                    if appendedPages > 0 {
-                        let mergedURL = staging.appendingPathComponent("rendered-with-nup.pdf")
-                        if mergedDocument.write(to: mergedURL) {
-                            stagedPDFForDelivery = mergedURL
-                            log("Appended \(appendedPages) N-up sheet(s) for attached PDF(s).")
+                            guard let nUpDoc = PDFDocument(data: nUpData), nUpDoc.pageCount > 0 else {
+                                throw PDFAttachmentNUpError.unreadableSourcePDF
+                            }
+                            for idx in 0..<nUpDoc.pageCount {
+                                if let page = nUpDoc.page(at: idx) {
+                                    composedDocument.insert(page, at: composedDocument.pageCount)
+                                    insertedNUpPages += 1
+                                }
+                            }
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            flatPDFIncompleteAttachmentIDs.insert(insertion.attachmentID)
+                            log("⚠︎ Failed to render inline N-up PDF '\(insertion.filename)': \(error.localizedDescription)")
                         }
                     }
                 }
+
+                guard composedDocument.pageCount > 0, composedDocument.write(to: stagedPDF) else {
+                    throw ExportError.invalidGeneratedPDF
+                }
+                log("Composed inline N-up PDF with \(composedDocument.pageCount) page(s) (\(insertedNUpPages) N-up sheet(s)).")
+            } else {
+                log("Rendering standalone PDF...")
+                let paginatedHTML = pdfHTMLWithPageGeometry(html, pageSize: pageSizeCG)
+                try await renderPDFHTML(
+                    paginatedHTML,
+                    to: stagedPDF,
+                    pageSize: pageSizeCG,
+                    margins: NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
+                )
             }
 
             let shouldEmbedOriginalFiles = !skipPDFFileEmbeddingForPreview && (activePDFPreset.map {
@@ -2050,6 +2285,12 @@ class ExportViewModel: ObservableObject {
             let linkEmbeddedImages = htmlConfig.linkEmbeddedImages
             let noteAttachments = note.attachments
 
+            let emitSplitMarkers = emitInlinePDFSplitMarkersForCurrentRender
+                || (standalonePDF && !bodyOnly && activePDFPreset?.attachments.mode == .inlinePages)
+            let showNUpCards = showInlineNUpPreviewCardsForCurrentRender
+            let nUpPages = activePDFPreset?.attachments.pagesPerSheet ?? .four
+            let pageCountsSnapshot = flatPDFPageCountsByID
+
             let processWithDB: (OpaquePointer?) -> (
                 html: String,
                 incompleteIDs: Set<String>,
@@ -2070,7 +2311,11 @@ class ExportViewModel: ObservableObject {
                     verifiedPDFDataByID: verifiedPDFData,
                     pdfPreviewDataByID: previewPDFData,
                     invalidPDFIDs: invalidPDFIDs,
-                    pdfAttachmentMode: pdfAttachmentMode
+                    pdfAttachmentMode: pdfAttachmentMode,
+                    emitInlinePDFSplitMarkers: emitSplitMarkers,
+                    showInlineNUpPreviewCards: showNUpCards,
+                    inlineNUpPagesPerSheet: nUpPages,
+                    pdfPageCountsByID: pageCountsSnapshot
                 )
                 return (
                     html: output,
