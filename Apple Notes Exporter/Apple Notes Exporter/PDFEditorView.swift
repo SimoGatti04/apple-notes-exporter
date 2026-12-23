@@ -991,46 +991,35 @@ struct PDFEditorSheet: View {
         let currentGeneration = previewGeneration
         let preset = presetStore.workingPreset
 
-        // Sync global settings back into the active PDF configuration used by the renderer.
-        exportViewModel.activePDFPreset = preset
-        exportViewModel.previewSessionCache = previewCache
-        exportViewModel.skipPDFFileEmbeddingForPreview = false
-        exportViewModel.configurations.pdf.pageSize = preset.global.pageSize
-        exportViewModel.configurations.pdf.htmlConfiguration.fontFamily = preset.global.fontFamily
-        exportViewModel.configurations.pdf.htmlConfiguration.fontSizePoints = preset.global.fontSizePt
-        exportViewModel.configurations.pdf.htmlConfiguration.marginSize = preset.global.margins.topPt
-        exportViewModel.configurations.pdf.htmlConfiguration.marginUnit = .pt
-        exportViewModel.configurations.pdf.attachmentMode = (preset.attachments.mode == .embedOnly) ? .embedOnly : .previewAndEmbed
-
-        // FAST PATH: Off-main-thread CSS / HTML classification (zero UI blocking!)
+        // FAST PATH: Synchronous <0.1ms CSS update when note HTML is cached and rules didn't change.
+        // Never mutate `exportViewModel.configurations` during live tweaks (avoids cascading SwiftUI redraws & disk saves).
         if previewMode == .live {
             previewError = nil
             let rulesChanged = (lastClassifiedNoteID != note.id) || (lastClassifiedRules != preset.rules)
 
             if let cachedRaw = rawHTMLByNoteID[note.id] {
+                if !rulesChanged {
+                    liveCSS = PDFComponentClassifier.generateCSS(for: preset) + "\n" + ExportViewModel.pdfAttachmentCardCSS
+                    isRenderingPreview = false
+                    return
+                }
+
+                let rules = preset.rules
                 let cardCSS = ExportViewModel.pdfAttachmentCardCSS
                 previewTask = Task {
-                    let css = await Task.detached(priority: .userInitiated) {
-                        PDFComponentClassifier.generateCSS(for: preset) + "\n" + cardCSS
+                    let (body, css) = await Task.detached(priority: .userInitiated) {
+                        (
+                            PDFComponentClassifier.classifyHTML(cachedRaw, rules: rules),
+                            PDFComponentClassifier.generateCSS(for: preset) + "\n" + cardCSS
+                        )
                     }.value
-                    let body: String?
-                    if rulesChanged {
-                        let rules = preset.rules
-                        body = await Task.detached(priority: .userInitiated) {
-                            PDFComponentClassifier.classifyHTML(cachedRaw, rules: rules)
-                        }.value
-                    } else {
-                        body = nil
-                    }
                     guard !Task.isCancelled else { return }
                     await MainActor.run {
                         guard self.previewGeneration == currentGeneration else { return }
+                        self.liveBodyHTML = body
                         self.liveCSS = css
-                        if let body {
-                            self.liveBodyHTML = body
-                            self.lastClassifiedNoteID = note.id
-                            self.lastClassifiedRules = preset.rules
-                        }
+                        self.lastClassifiedNoteID = note.id
+                        self.lastClassifiedRules = preset.rules
                         self.isRenderingPreview = false
                     }
                 }
@@ -1038,6 +1027,7 @@ struct PDFEditorSheet: View {
             }
 
             isRenderingPreview = true
+            exportViewModel.activePDFPreset = preset
             previewTask = Task {
                 do {
                     let raw = try await exportViewModel.generateLivePreviewBodyHTML(for: note)
@@ -1072,6 +1062,17 @@ struct PDFEditorSheet: View {
             }
             return
         }
+
+        // Sync global settings back into the active PDF configuration only for paginated PDF rendering.
+        exportViewModel.activePDFPreset = preset
+        exportViewModel.previewSessionCache = previewCache
+        exportViewModel.skipPDFFileEmbeddingForPreview = false
+        exportViewModel.configurations.pdf.pageSize = preset.global.pageSize
+        exportViewModel.configurations.pdf.htmlConfiguration.fontFamily = preset.global.fontFamily
+        exportViewModel.configurations.pdf.htmlConfiguration.fontSizePoints = preset.global.fontSizePt
+        exportViewModel.configurations.pdf.htmlConfiguration.marginSize = preset.global.margins.topPt
+        exportViewModel.configurations.pdf.htmlConfiguration.marginUnit = .pt
+        exportViewModel.configurations.pdf.attachmentMode = (preset.attachments.mode == .embedOnly) ? .embedOnly : .previewAndEmbed
 
         // PAGINATED PDF PATH: Full WebKit print with clean preset CSS (no legacy !important conflicts)
         isRenderingPreview = true
