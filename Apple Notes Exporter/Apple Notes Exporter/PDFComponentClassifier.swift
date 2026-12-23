@@ -15,7 +15,7 @@ enum PDFComponentClassifier {
     /// Tags top-level semantic blocks in an HTML fragment with matching `ane-comp-<id>` classes.
     /// Does not alter user text or attachment markers.
     static func classifyHTML(_ html: String, rules: [ComponentRule]) -> String {
-        let normalizedHTML = normalizeBlocksForPDF(in: stripComponentClasses(from: html))
+        let normalizedHTML = normalizeBlocksForPDFLinear(in: stripComponentClasses(from: html))
         let activeRules = rules
             .filter { $0.enabled }
             .sorted { $0.priority < $1.priority }
@@ -24,132 +24,186 @@ enum PDFComponentClassifier {
             return normalizedHTML
         }
 
-        let pattern = #"<(h1|h2|h3|p|pre|blockquote|li|div)(\b[^>]*)>([\s\S]*?)</\1>"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+        // Fast linear O(N) top-level block scan: never runs backtracking regexes over multi-MB base64 blobs.
+        let pattern = #"<(h1|h2|h3|p|pre|blockquote|li|div)(\b[^>]*)>"#
+        guard let openTagRegex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
             return normalizedHTML
         }
 
         let nsHTML = normalizedHTML as NSString
-        let matches = regex.matches(in: normalizedHTML, options: [], range: NSRange(location: 0, length: nsHTML.length))
-        guard !matches.isEmpty else { return normalizedHTML }
+        var output = ""
+        output.reserveCapacity(normalizedHTML.count + 256)
+        var cursor = 0
+        let totalLength = nsHTML.length
 
-        var result = normalizedHTML
-        for match in matches.reversed() {
-            let tag = nsHTML.substring(with: match.range(at: 1)).lowercased()
-            let attributes = nsHTML.substring(with: match.range(at: 2))
-            let innerHTML = nsHTML.substring(with: match.range(at: 3))
+        while cursor < totalLength {
+            let searchRange = NSRange(location: cursor, length: totalLength - cursor)
+            guard let openMatch = openTagRegex.firstMatch(in: normalizedHTML, options: [], range: searchRange) else {
+                output += nsHTML.substring(with: searchRange)
+                break
+            }
 
-            // Do not hijack attachment/URL container cards.
-            if attributes.contains("ane-pdf-attachment-card")
+            if openMatch.range.location > cursor {
+                output += nsHTML.substring(with: NSRange(location: cursor, length: openMatch.range.location - cursor))
+            }
+
+            let tag = nsHTML.substring(with: openMatch.range(at: 1)).lowercased()
+            let attributes = nsHTML.substring(with: openMatch.range(at: 2))
+            let contentStart = openMatch.range.location + openMatch.range.length
+            let closeToken = "</\(tag)>"
+            let closeRange = nsHTML.range(
+                of: closeToken,
+                options: [.caseInsensitive],
+                range: NSRange(location: contentStart, length: totalLength - contentStart)
+            )
+
+            guard closeRange.location != NSNotFound else {
+                output += nsHTML.substring(with: NSRange(location: openMatch.range.location, length: totalLength - openMatch.range.location))
+                break
+            }
+
+            // Skip nested/card containers and pure image containers without running feature regexes on base64.
+            let isContainerCard = attributes.contains("ane-pdf-attachment-card")
                 || attributes.contains("ane-image-container")
                 || attributes.contains("ane-url-card")
-                || attributes.contains("ane-attachment") {
+                || attributes.contains("ane-attachment")
+                || attributes.contains("ane-content")
+
+            let innerHTML = nsHTML.substring(with: NSRange(location: contentStart, length: closeRange.location - contentStart))
+            let blockEnd = closeRange.location + closeRange.length
+
+            if isContainerCard || (innerHTML.contains("data:image/") && innerHTML.count > 2048) {
+                output += nsHTML.substring(with: NSRange(location: openMatch.range.location, length: blockEnd - openMatch.range.location))
+                cursor = blockEnd
                 continue
             }
 
-            let features = extractFeatures(tag: tag, attributes: attributes, innerHTML: innerHTML)
-            guard let matchedRule = activeRules.first(where: { matchesRule($0, features: features) }) else {
-                continue
-            }
+            // Strip any small inline data: URIs before feature extraction so regexes stay instant.
+            let featureHTML = innerHTML.contains("data:")
+                ? innerHTML.replacingOccurrences(of: #"data:[^"'\s)]+"#, with: "data:", options: .regularExpression)
+                : innerHTML
 
-            let updatedAttributes = appendClass(matchedRule.cssClassName, to: attributes)
-            let replacement = "<\(tag)\(updatedAttributes)>\(innerHTML)</\(tag)>"
-            if let swiftRange = Range(match.range, in: result) {
-                result.replaceSubrange(swiftRange, with: replacement)
+            let features = extractFeatures(tag: tag, attributes: attributes, innerHTML: featureHTML)
+            if let matchedRule = activeRules.first(where: { matchesRule($0, features: features) }) {
+                let updatedAttributes = appendClass(matchedRule.cssClassName, to: attributes)
+                output += "<\(tag)\(updatedAttributes)>\(innerHTML)\(closeToken)"
+            } else {
+                output += nsHTML.substring(with: NSRange(location: openMatch.range.location, length: blockEnd - openMatch.range.location))
             }
+            cursor = blockEnd
         }
-        return result
+
+        return output
     }
 
-    /// Normalizes Apple Notes HTML for PDF layout & rule matching:
-    /// 1. Merges consecutive `<pre class="ane-monostyle">` blocks separated only by `<br>`
-    ///    into one unified `<pre>` block so margins & line-height apply to the block as a whole.
-    /// 2. Merges consecutive `<blockquote class="ane-blockquote">` blocks separated only by `<br>`.
-    /// 3. Wraps loose top-level body text separated by `<br>` into real `<p>...</p>` paragraphs
-    ///    so global paragraph spacing and component rules (prefix, contains, highlight, regex) match.
-    static func normalizeBlocksForPDF(in html: String) -> String {
+    /// Strict O(N) non-backtracking block normalization:
+    /// - Merges adjacent `<pre class="ane-monostyle">...</pre><br><pre class="ane-monostyle"...>`
+    /// - Merges adjacent `<blockquote class="ane-blockquote">...</blockquote><br><blockquote class="ane-blockquote"...>`
+    /// - Strips stray `<br>` directly after closing block tags (`</h1><br>` -> `</h1>`)
+    /// - Wraps short loose text lines separated by `<br>` (never base64 `<img>` blobs) in `<p>...</p>`.
+    static func normalizeBlocksForPDFLinear(in html: String) -> String {
         guard !html.isEmpty else { return html }
         var normalized = html
 
-        // 1. Merge consecutive monostyle <pre> lines separated by <br>
-        let monoMergePattern = #"(<pre\b[^>]*class="[^"]*ane-monostyle[^"]*"[^>]*>[\s\S]*?)</pre>\s*<br\s*/?>\s*<pre\b[^>]*class="[^"]*ane-monostyle[^"]*"[^>]*>([\s\S]*?</pre>)"#
-        if let monoRegex = try? NSRegularExpression(pattern: monoMergePattern, options: [.caseInsensitive]) {
-            var previous: String
-            repeat {
-                previous = normalized
-                normalized = monoRegex.stringByReplacingMatches(
-                    in: normalized,
-                    options: [],
-                    range: NSRange(location: 0, length: (normalized as NSString).length),
-                    withTemplate: "$1\n$2"
-                )
-            } while normalized != previous
-        }
-
-        // 2. Merge consecutive <blockquote> lines separated by <br>
-        let quoteMergePattern = #"(<blockquote\b[^>]*class="[^"]*ane-blockquote[^"]*"[^>]*>[\s\S]*?)</blockquote>\s*<br\s*/?>\s*<blockquote\b[^>]*class="[^"]*ane-blockquote[^"]*"[^>]*>([\s\S]*?</blockquote>)"#
-        if let quoteRegex = try? NSRegularExpression(pattern: quoteMergePattern, options: [.caseInsensitive]) {
-            var previous: String
-            repeat {
-                previous = normalized
-                normalized = quoteRegex.stringByReplacingMatches(
-                    in: normalized,
-                    options: [],
-                    range: NSRange(location: 0, length: (normalized as NSString).length),
-                    withTemplate: "$1<br>$2"
-                )
-            } while normalized != previous
-        }
-
-        // 3. Remove stray <br> directly after closing block tags (so spaceAfterPt: 0 really means 0!)
+        // 1. O(N) literal merges for adjacent monostyle / blockquote blocks (zero backtracking!)
         normalized = normalized.replacingOccurrences(
-            of: #"(</(?:h1|h2|h3|pre|blockquote|ul|ol|table|figure)>)\s*<br\s*/?>"#,
+            of: #"</pre><br><pre class="ane-monostyle"[^>]*>"#,
+            with: "\n",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        normalized = normalized.replacingOccurrences(
+            of: #"</pre><br><pre class="ane-monostyle">"#,
+            with: "\n",
+            options: [.caseInsensitive]
+        )
+        normalized = normalized.replacingOccurrences(
+            of: #"</blockquote><br><blockquote class="ane-blockquote"[^>]*>"#,
+            with: "<br>",
+            options: [.regularExpression, .caseInsensitive]
+        )
+
+        // 2. Remove stray <br> immediately after closing block tags.
+        normalized = normalized.replacingOccurrences(
+            of: #"(</(?:h1|h2|h3|pre|blockquote|ul|ol|table|figure)>)<br\s*/?>"#,
             with: "$1",
             options: [.regularExpression, .caseInsensitive]
         )
 
-        // 4. Wrap loose top-level text segments (outside block tags) separated by <br> into <p>...</p>.
-        return wrapLooseParagraphs(in: normalized)
+        // 3. Wrap only loose non-block text segments separated by <br> (linear scan, skips images/nested divs).
+        return wrapLooseParagraphsLinear(in: normalized)
     }
 
-    private static func wrapLooseParagraphs(in html: String) -> String {
-        let blockPattern = #"<(h1|h2|h3|p|pre|blockquote|ul|ol|div|table|figure)\b[^>]*>[\s\S]*?</\1>"#
-        guard let blockRegex = try? NSRegularExpression(pattern: blockPattern, options: [.caseInsensitive]) else {
-            return html
-        }
-
+    private static func wrapLooseParagraphsLinear(in html: String) -> String {
+        let blockTags: Set<String> = ["h1", "h2", "h3", "p", "pre", "blockquote", "ul", "ol", "div", "table", "figure"]
         let nsHTML = html as NSString
-        let matches = blockRegex.matches(in: html, options: [], range: NSRange(location: 0, length: nsHTML.length))
-
+        let total = nsHTML.length
         var output = ""
+        output.reserveCapacity(total + 128)
         var cursor = 0
 
         func emitLoose(_ segment: String) {
-            let normalizedBreaks = segment.replacingOccurrences(
+            let split = segment.replacingOccurrences(
                 of: #"<br\s*/?>"#,
                 with: "\u{001F}",
                 options: [.regularExpression, .caseInsensitive]
             )
-            for raw in normalizedBreaks.components(separatedBy: "\u{001F}") {
+            for raw in split.components(separatedBy: "\u{001F}") {
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
+                guard !trimmed.isEmpty else { continue }
+                if trimmed.contains("data:image/") {
+                    output += trimmed
+                } else {
                     output += "<p>\(trimmed)</p>"
                 }
             }
         }
 
-        for match in matches {
-            if match.range.location > cursor {
-                let loose = nsHTML.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
-                emitLoose(loose)
-            }
-            output += nsHTML.substring(with: match.range)
-            cursor = match.range.location + match.range.length
+        guard let openRegex = try? NSRegularExpression(pattern: #"<(h1|h2|h3|p|pre|blockquote|ul|ol|div|table|figure)\b[^>]*>"#, options: [.caseInsensitive]) else {
+            return html
         }
 
-        if cursor < nsHTML.length {
-            let trailing = nsHTML.substring(with: NSRange(location: cursor, length: nsHTML.length - cursor))
-            emitLoose(trailing)
+        while cursor < total {
+            guard let match = openRegex.firstMatch(in: html, options: [], range: NSRange(location: cursor, length: total - cursor)) else {
+                emitLoose(nsHTML.substring(with: NSRange(location: cursor, length: total - cursor)))
+                break
+            }
+
+            if match.range.location > cursor {
+                emitLoose(nsHTML.substring(with: NSRange(location: cursor, length: match.range.location - cursor)))
+            }
+
+            let tag = nsHTML.substring(with: match.range(at: 1)).lowercased()
+            guard blockTags.contains(tag) else {
+                output += nsHTML.substring(with: match.range)
+                cursor = match.range.location + match.range.length
+                continue
+            }
+
+            // Track nesting depth accurately for divs/lists/tables/blockquotes!
+            let startLoc = match.range.location
+            var scanPos = match.range.location + match.range.length
+            var depth = 1
+            let nestPattern = "</?\(tag)\\b[^>]*>"
+            guard let nestRegex = try? NSRegularExpression(pattern: nestPattern, options: [.caseInsensitive]) else {
+                output += nsHTML.substring(with: NSRange(location: startLoc, length: total - startLoc))
+                break
+            }
+            while depth > 0 && scanPos < total {
+                guard let token = nestRegex.firstMatch(in: html, options: [], range: NSRange(location: scanPos, length: total - scanPos)) else {
+                    scanPos = total
+                    break
+                }
+                let tokenText = nsHTML.substring(with: token.range)
+                if tokenText.hasPrefix("</") {
+                    depth -= 1
+                } else if !tokenText.hasSuffix("/>") {
+                    depth += 1
+                }
+                scanPos = token.range.location + token.range.length
+            }
+
+            output += nsHTML.substring(with: NSRange(location: startLoc, length: scanPos - startLoc))
+            cursor = scanPos
         }
 
         return output

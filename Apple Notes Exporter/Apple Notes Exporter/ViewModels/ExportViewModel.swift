@@ -748,19 +748,15 @@ class ExportViewModel: ObservableObject {
         config.embedImagesInline = true
         config.linkEmbeddedImages = false
 
-        let previousPreset = activePDFPreset
-        activePDFPreset = nil
-        defer { activePDFPreset = previousPreset }
-
-        let pageSize = (previousPreset?.global.pageSize ?? configurations.pdf.pageSize).dimensions
-        let fullHTML = try await generateHTML(
+        let pageSize = (activePDFPreset?.global.pageSize ?? configurations.pdf.pageSize).dimensions
+        return try await generateHTML(
             for: note,
             config: config,
             forPDF: true,
             attachmentPaths: attachmentPaths,
             exportDirectory: staging,
             pdfPageSize: CGSize(width: pageSize.width, height: pageSize.height),
-            pdfMargins: previousPreset.map {
+            pdfMargins: activePDFPreset.map {
                 NSEdgeInsets(
                     top: $0.global.margins.topPt,
                     left: $0.global.margins.leftPt,
@@ -768,19 +764,9 @@ class ExportViewModel: ObservableObject {
                     right: $0.global.margins.rightPt
                 )
             } ?? config.toNSEdgeInsets(),
-            standalonePDF: true
+            standalonePDF: true,
+            bodyOnly: true
         )
-
-        // Extract inner content of <main class="ane-content">...</main> (legacy wrapper)
-        if let startMarker = fullHTML.range(of: "<main class=\"ane-content\" id=\"ane-content\">"),
-           let endMarker = fullHTML.range(of: "</main>", options: .backwards, range: startMarker.upperBound..<fullHTML.endIndex) {
-            return String(fullHTML[startMarker.upperBound..<endMarker.lowerBound])
-        }
-        if let divStart = fullHTML.range(of: "<div class=\"ane-content\">"),
-           let divEnd = fullHTML.range(of: "</div>\n</body>", options: .backwards, range: divStart.upperBound..<fullHTML.endIndex) {
-            return String(fullHTML[divStart.upperBound..<divEnd.lowerBound])
-        }
-        return fullHTML
     }
 
     /// Render an in-memory PDF preview through the exact standalone-PDF path
@@ -2002,7 +1988,8 @@ class ExportViewModel: ObservableObject {
         targetFormat: ExportFormat? = nil,
         pdfPageSize: CGSize? = nil,
         pdfMargins: NSEdgeInsets? = nil,
-        standalonePDF: Bool = false
+        standalonePDF: Bool = false,
+        bodyOnly: Bool = false
     ) async throws -> String {
         let dateFormatter = DateFormatter()
         dateFormatter.dateStyle = .medium
@@ -2144,6 +2131,10 @@ class ExportViewModel: ObservableObject {
         // so any note with an attachment kept a nested <html><body>.
         processedHTML = extractHTMLBody(processedHTML)
 
+        if bodyOnly {
+            return processedHTML
+        }
+
         if forPDF {
             let configuredSize = configurations.pdf.pageSize.dimensions
             let options = PDFDocumentOptions(
@@ -2167,7 +2158,11 @@ class ExportViewModel: ObservableObject {
                 """
             )
             if let preset = activePDFPreset {
-                let classifiedBody = PDFComponentClassifier.classifyHTML(processedHTML, rules: preset.rules)
+                let rules = preset.rules
+                let inputHTML = processedHTML
+                let classifiedBody = await Task.detached(priority: .userInitiated) {
+                    PDFComponentClassifier.classifyHTML(inputHTML, rules: rules)
+                }.value
                 let css = PDFComponentClassifier.generateCSS(for: preset) + "\n" + Self.pdfAttachmentCardCSS
                 let escapedTitle = note.title
                     .replacingOccurrences(of: "&", with: "&amp;")

@@ -702,7 +702,7 @@ struct AppleNotesExporterView: View {
 
     var body: some View {
         Group {
-            if notesViewModel.selectedCount == 0 || showNoteSelectorView {
+            if notesViewModel.selectedCount == 0 {
                 emptySelectionWorkspace
             } else {
                 PDFEditorWorkspace(
@@ -710,6 +710,7 @@ struct AppleNotesExporterView: View {
                     presetStore: presetStore,
                     selectedNotes: notesViewModel.selectedNotes,
                     destinationLabel: outputPath.isEmpty ? nil : URL(fileURLWithPath: outputPath).lastPathComponent,
+                    isSuspended: showNoteSelectorView,
                     onChooseNotes: { showNoteSelectorView = true },
                     onChooseDestination: selectOutputFolder,
                     onShowAdvancedOptions: { showAdvancedOutputOptionsView = true },

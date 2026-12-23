@@ -17,6 +17,7 @@ struct PDFEditorWorkspace: View {
     @ObservedObject var presetStore: PDFPresetStore
     let selectedNotes: [NotesNote]
     let destinationLabel: String?
+    var isSuspended: Bool = false
     var onChooseNotes: () -> Void
     var onChooseDestination: () -> Void
     var onShowAdvancedOptions: () -> Void
@@ -33,6 +34,7 @@ struct PDFEditorWorkspace: View {
             isPresented: $dummyPresented,
             onExport: onExport,
             isEmbeddedWorkspace: true,
+            isSuspended: isSuspended,
             destinationLabel: destinationLabel,
             onChooseNotes: onChooseNotes,
             onChooseDestination: onChooseDestination,
@@ -49,6 +51,7 @@ struct PDFEditorSheet: View {
     @Binding var isPresented: Bool
     var onExport: () -> Void
     var isEmbeddedWorkspace: Bool = false
+    var isSuspended: Bool = false
     var destinationLabel: String? = nil
     var onChooseNotes: (() -> Void)? = nil
     var onChooseDestination: (() -> Void)? = nil
@@ -133,6 +136,14 @@ struct PDFEditorSheet: View {
         }
         .onChange(of: previewMode) { _ in
             schedulePreviewRender()
+        }
+        .onChange(of: isSuspended) { suspended in
+            if !suspended {
+                schedulePreviewRender()
+            } else {
+                previewTask?.cancel()
+                previewTask = nil
+            }
         }
         .sheet(isPresented: $showSavePresetPrompt) {
             saveNewPresetDialog
@@ -983,6 +994,8 @@ struct PDFEditorSheet: View {
     private func schedulePreviewRender() {
         previewTask?.cancel()
         previewTask = nil
+
+        guard !isSuspended else { return }
 
         guard let note = activeNote else {
             previewDocument = nil
