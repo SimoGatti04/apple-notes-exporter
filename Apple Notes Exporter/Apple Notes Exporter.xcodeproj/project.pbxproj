@@ -7,6 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		PR0100000000000000000001 /* PDFStylePreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = PR0200000000000000000001 /* PDFStylePreset.swift */; };
+		PR0100000000000000000002 /* PDFComponentClassifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = PR0200000000000000000002 /* PDFComponentClassifier.swift */; };
+		PR0100000000000000000003 /* PDFAttachmentNUpRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = PR0200000000000000000003 /* PDFAttachmentNUpRenderer.swift */; };
+		PR0100000000000000000004 /* PDFEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = PR0200000000000000000004 /* PDFEditorView.swift */; };
+		PR0100000000000000000005 /* PDFPresetAndClassifierTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PR0200000000000000000005 /* PDFPresetAndClassifierTests.swift */; };
 		1C4D45247207F83682A109C7 /* ExportLogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17B94ED64713116D6A12BAFA /* ExportLogView.swift */; };
 		250816942F527B6400CD5778 /* AppleNotesKit.c in Sources */ = {isa = PBXBuildFile; fileRef = 2508168E2F527B6400CD5778 /* AppleNotesKit.c */; };
 		250816962F527BBB00CD5778 /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 250816952F527BBB00CD5778 /* libsqlite3.tbd */; };
@@ -80,6 +85,11 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		PR0200000000000000000001 /* PDFStylePreset.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models/PDFStylePreset.swift; sourceTree = "<group>"; };
+		PR0200000000000000000002 /* PDFComponentClassifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFComponentClassifier.swift; sourceTree = "<group>"; };
+		PR0200000000000000000003 /* PDFAttachmentNUpRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFAttachmentNUpRenderer.swift; sourceTree = "<group>"; };
+		PR0200000000000000000004 /* PDFEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFEditorView.swift; sourceTree = "<group>"; };
+		PR0200000000000000000005 /* PDFPresetAndClassifierTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFPresetAndClassifierTests.swift; sourceTree = "<group>"; };
 		112D188009F1E92C1561588B /* NotesRepository.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = NotesRepository.swift; path = Repository/NotesRepository.swift; sourceTree = "<group>"; };
 		17B94ED64713116D6A12BAFA /* ExportLogView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ExportLogView.swift; sourceTree = "<group>"; };
 		213C2B20532A819D34D10996 /* NotesModels.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = NotesModels.swift; path = Models/NotesModels.swift; sourceTree = "<group>"; };
@@ -215,6 +225,9 @@
 				257242452BF18F7700BD9A67 /* utilities.swift */,
 				EE00000000000000000XSUPP /* ExportSupport.swift */,
 				B0F100000000000000000002 /* PDFEmbeddedFileWriter.swift */,
+				PR0200000000000000000002 /* PDFComponentClassifier.swift */,
+				PR0200000000000000000003 /* PDFAttachmentNUpRenderer.swift */,
+				PR0200000000000000000004 /* PDFEditorView.swift */,
 				257E911E2BF26FC10052606E /* ExportView.swift */,
 				257E91202BF26FD30052606E /* NoteSelectorView.swift */,
 				2519EE832E3AEA7200CC5D3C /* LicensePermissionsView.swift */,
@@ -247,6 +260,7 @@
 			children = (
 				258D3AA429A7CC2F00858CE1 /* Apple_Notes_ExporterTests.swift */,
 				TT000000000000000000ESPF /* ExportSupportTests.swift */,
+				PR0200000000000000000005 /* PDFPresetAndClassifierTests.swift */,
 				PT000000000000000000EPFR /* EngineParityTests.swift */,
 				TT000000000000000002DRPF /* DOCXRoundtripTests.swift */,
 				TT000000000000000004MEPF /* MarkdownExportTests.swift */,
@@ -295,6 +309,7 @@
 				4DE68A68DD8DB569C0E58F0F /* NotesNote+Export.swift */,
 				EI0000000000000000000FR /* EmbeddedImageHelper.swift */,
 				C83A62FC148D1934031FD191 /* ExportConfiguration.swift */,
+				PR0200000000000000000001 /* PDFStylePreset.swift */,
 				D1A3F7B2E4C9D8A6F5B0E234 /* SyncManifest.swift */,
 			);
 			name = Models;
@@ -465,6 +480,10 @@
 				CD247032451BCF2264B446AC /* FormatOptionsView.swift in Sources */,
 				F6A42B2B6E8AFF8161AA22CE /* HTMLAttachmentProcessor.swift in Sources */,
 				B0F100000000000000000001 /* PDFEmbeddedFileWriter.swift in Sources */,
+				PR0100000000000000000001 /* PDFStylePreset.swift in Sources */,
+				PR0100000000000000000002 /* PDFComponentClassifier.swift in Sources */,
+				PR0100000000000000000003 /* PDFAttachmentNUpRenderer.swift in Sources */,
+				PR0100000000000000000004 /* PDFEditorView.swift in Sources */,
 				BBBB000000000002HTMLGEN /* NoteHTMLGenerator.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -475,6 +494,7 @@
 			files = (
 				258D3AA529A7CC2F00858CE1 /* Apple_Notes_ExporterTests.swift in Sources */,
 				TT000000000000000001ESPT /* ExportSupportTests.swift in Sources */,
+				PR0100000000000000000005 /* PDFPresetAndClassifierTests.swift in Sources */,
 				PT000000000000000001EPBF /* EngineParityTests.swift in Sources */,
 				TT000000000000000003DRPT /* DOCXRoundtripTests.swift in Sources */,
 				TT000000000000000005MEPT /* MarkdownExportTests.swift in Sources */,

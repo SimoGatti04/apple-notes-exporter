@@ -1,0 +1,129 @@
+//
+//  PDFPresetAndClassifierTests.swift
+//  Apple Notes ExporterTests
+//
+
+import CoreGraphics
+import PDFKit
+import XCTest
+@testable import Apple_Notes_Exporter
+
+final class PDFPresetAndClassifierTests: XCTestCase {
+
+    // MARK: - F1: Preset Store
+
+    @MainActor
+    func test_presetStoreStartsWithSingleEditableOriginalPreset() {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ane-preset-test-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let store = PDFPresetStore(storageURL: tempURL)
+        XCTAssertEqual(store.presets.count, 1)
+        XCTAssertEqual(store.selectedPreset.name, "Originale")
+        XCTAssertFalse(store.isDirty)
+
+        // Modifying working copy does NOT mutate saved preset automatically.
+        store.workingPreset.global.fontSizePt = 14
+        XCTAssertTrue(store.isDirty)
+        XCTAssertEqual(store.selectedPreset.global.fontSizePt, PDFGlobalStyle.default.fontSizePt)
+
+        // Explicit save updates the preset and clears dirty flag.
+        store.updateSelectedPreset()
+        XCTAssertFalse(store.isDirty)
+        XCTAssertEqual(store.selectedPreset.global.fontSizePt, 14)
+
+        // Saving as a new preset creates an independent copy.
+        store.workingPreset.global.lineHeight = 1.9
+        let created = store.saveAsNewPreset(name: "Studio Esame")
+        XCTAssertEqual(store.presets.count, 2)
+        XCTAssertEqual(created.name, "Studio Esame")
+        XCTAssertEqual(store.presets[0].global.lineHeight, PDFGlobalStyle.default.lineHeight)
+
+        // Reloading from disk preserves both presets.
+        let reloaded = PDFPresetStore(storageURL: tempURL)
+        XCTAssertEqual(reloaded.presets.count, 2)
+        XCTAssertEqual(reloaded.presets.map(\.name), ["Originale", "Studio Esame"])
+    }
+
+    // MARK: - F2: Classifier & Dynamic CSS
+
+    func test_classifierMatchesChainedSymbolPrefixAndEmitsPageBreakCSS() {
+        let customRule = ComponentRule(
+            name: "Esempio",
+            priority: 1,
+            matchMode: .all,
+            conditions: [.textPrefix(value: "→★", caseSensitive: true)],
+            style: ComponentStyleOverride(
+                fontSizePt: 10.5,
+                lineHeight: 1.5,
+                spaceBeforePt: 12,
+                spaceAfterPt: 6,
+                isItalic: true,
+                pageBreakBefore: true,
+                keepWithNext: false,
+                avoidBreakInside: true
+            )
+        )
+
+        let html = "<p>→★ Caso pratico</p><p>Testo normale</p>"
+        let tagged = PDFComponentClassifier.classifyHTML(html, rules: [customRule])
+
+        XCTAssertTrue(tagged.contains(customRule.cssClassName))
+        XCTAssertTrue(tagged.contains("<p>Testo normale</p>"))
+
+        var preset = PDFStylePreset.defaultOriginal
+        preset.rules.insert(customRule, at: 0)
+        let css = PDFComponentClassifier.generateCSS(for: preset)
+
+        XCTAssertTrue(css.contains(".\(customRule.cssClassName)"))
+        XCTAssertTrue(css.contains("page-break-before: always"))
+        XCTAssertTrue(css.contains("font-size: 10.5pt"))
+    }
+
+    func test_classifierMatchesMonostyleAndHighlight() {
+        let html = "<pre class=\"ane-monostyle\">let x = 1</pre><p><mark class=\"ane-highlight ane-highlight-yellow\">Importante</mark></p>"
+        let tagged = PDFComponentClassifier.classifyHTML(html, rules: PDFStylePreset.defaultOriginal.rules)
+
+        let monostyleRule = PDFStylePreset.defaultOriginal.rules.first { $0.name == "Monostile" }!
+        let highlightRule = PDFStylePreset.defaultOriginal.rules.first { $0.name == "Testo evidenziato" }!
+
+        XCTAssertTrue(tagged.contains(monostyleRule.cssClassName))
+        XCTAssertTrue(tagged.contains(highlightRule.cssClassName))
+    }
+
+    // MARK: - F3: N-up Renderer
+
+    func test_nUpRendererComposesExpectedSheetCounts() throws {
+        let source = try makeSyntheticPDF(pageCount: 5)
+
+        let oneUp = try PDFAttachmentNUpRenderer.renderNUp(sourcePDFData: source, pagesPerSheet: .one)
+        let twoUp = try PDFAttachmentNUpRenderer.renderNUp(sourcePDFData: source, pagesPerSheet: .two)
+        let fourUp = try PDFAttachmentNUpRenderer.renderNUp(sourcePDFData: source, pagesPerSheet: .four)
+        let sixUp = try PDFAttachmentNUpRenderer.renderNUp(sourcePDFData: source, pagesPerSheet: .six)
+
+        XCTAssertEqual(PDFDocument(data: oneUp)?.pageCount, 5)
+        XCTAssertEqual(PDFDocument(data: twoUp)?.pageCount, 3)
+        XCTAssertEqual(PDFDocument(data: fourUp)?.pageCount, 2)
+        XCTAssertEqual(PDFDocument(data: sixUp)?.pageCount, 1)
+    }
+
+    private func makeSyntheticPDF(pageCount: Int) throws -> Data {
+        let data = NSMutableData()
+        var mediaBox = CGRect(x: 0, y: 0, width: 400, height: 300)
+        guard let consumer = CGDataConsumer(data: data as CFMutableData),
+              let context = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+            XCTFail("Failed to create synthetic PDF context")
+            return Data()
+        }
+        for i in 0..<pageCount {
+            context.beginPDFPage([kCGPDFContextMediaBox: mediaBox] as CFDictionary)
+            let shade = CGFloat(i) / CGFloat(max(1, pageCount))
+            context.setFillColor(CGColor(red: shade, green: 0.4, blue: 0.8, alpha: 1))
+            context.fill(mediaBox)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        return data as Data
+    }
+}

@@ -294,6 +294,7 @@ struct AppleNotesExporterView: View {
     @State private var showFormatOptionsView: Bool = false
     @State private var showAdvancedOutputOptionsView: Bool = false
     @State private var showPDFPreview: Bool = false
+    @StateObject private var presetStore = PDFPresetStore()
     @State private var showAlert: Bool = false
     @State private var activeAlert: ActiveAlert = .noneSelected
     @State private var showSyncWarning: Bool = false
@@ -827,13 +828,14 @@ struct AppleNotesExporterView: View {
             .padding(20)
             .frame(minWidth: 520, idealWidth: 600, minHeight: 560, idealHeight: 680)
         }
-        .sheet(isPresented: $showPDFPreview) {
-            PDFPreviewSheet(
-                notes: notesViewModel.selectedNotes,
+                .sheet(isPresented: $showPDFPreview) {
+            PDFEditorSheet(
                 exportViewModel: exportViewModel,
-                isPresented: $showPDFPreview
+                presetStore: presetStore,
+                selectedNotes: notesViewModel.selectedNotes,
+                isPresented: $showPDFPreview,
+                onExport: triggerExportNotes
             )
-            .frame(minWidth: 850, idealWidth: 1120, minHeight: 620, idealHeight: 780)
         }
         .sheet(isPresented: $showLicensePermissionsView) {
             LicensePermissionsView(

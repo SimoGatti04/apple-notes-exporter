@@ -1,0 +1,649 @@
+//
+//  PDFEditorView.swift
+//  Apple Notes Exporter
+//
+//  Step-2 live PDF preview & inspector driven by PDFStylePreset,
+//  semantic ComponentRules, and N-up PDF attachment settings.
+//
+
+import AppKit
+import PDFKit
+import SwiftUI
+
+struct PDFEditorSheet: View {
+    @ObservedObject var exportViewModel: ExportViewModel
+    @ObservedObject var presetStore: PDFPresetStore
+    let selectedNotes: [NotesNote]
+    @Binding var isPresented: Bool
+    var onExport: () -> Void
+
+    enum InspectorTab: String, CaseIterable, Identifiable {
+        case preset = "Preset"
+        case global = "Globale"
+        case components = "Componenti"
+        case attachments = "Allegati"
+
+        var id: String { rawValue }
+    }
+
+    @State private var selectedTab: InspectorTab = .global
+    @State private var activeNoteIndex: Int = 0
+    @State private var previewDocument: PDFDocument?
+    @State private var previewError: String?
+    @State private var isRenderingPreview: Bool = false
+    @State private var newPresetName: String = ""
+    @State private var showSavePresetPrompt: Bool = false
+    @State private var selectedRuleID: UUID?
+
+    private var activeNote: NotesNote? {
+        guard !selectedNotes.isEmpty else { return nil }
+        let safeIndex = min(max(0, activeNoteIndex), selectedNotes.count - 1)
+        return selectedNotes[safeIndex]
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            headerBar
+            Divider()
+            HSplitView {
+                previewPane
+                    .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                inspectorPane
+                    .frame(minWidth: 340, idealWidth: 380, maxWidth: 440, maxHeight: .infinity)
+            }
+            Divider()
+            footerBar
+        }
+        .frame(minWidth: 880, idealWidth: 1080, minHeight: 620, idealHeight: 720)
+        .onAppear {
+            if selectedRuleID == nil {
+                selectedRuleID = presetStore.workingPreset.rules.first?.id
+            }
+            schedulePreviewRender()
+        }
+        .onChange(of: presetStore.workingPreset) { _ in
+            schedulePreviewRender()
+        }
+        .onChange(of: activeNoteIndex) { _ in
+            schedulePreviewRender()
+        }
+        .sheet(isPresented: $showSavePresetPrompt) {
+            saveNewPresetDialog
+        }
+    }
+
+    // MARK: - Header & Footer
+
+    private var headerBar: some View {
+        HStack(spacing: 12) {
+            Text("Anteprima e personalizzazione PDF")
+                .font(.headline)
+
+            if presetStore.isDirty {
+                Text("Modificato")
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(SwiftUI.Color.orange.opacity(0.18))
+                    .foregroundColor(.orange)
+                    .clipShape(Capsule())
+            }
+
+            Spacer()
+
+            if selectedNotes.count > 1 {
+                HStack(spacing: 6) {
+                    Button {
+                        activeNoteIndex = max(0, activeNoteIndex - 1)
+                    } label: {
+                        Image(systemName: "chevron.left")
+                    }
+                    .disabled(activeNoteIndex == 0)
+
+                    Text("\(activeNoteIndex + 1) / \(selectedNotes.count)")
+                        .font(.caption.monospacedDigit())
+                        .frame(minWidth: 48)
+
+                    Button {
+                        activeNoteIndex = min(selectedNotes.count - 1, activeNoteIndex + 1)
+                    } label: {
+                        Image(systemName: "chevron.right")
+                    }
+                    .disabled(activeNoteIndex >= selectedNotes.count - 1)
+                }
+            }
+
+            if let note = activeNote, !note.title.isEmpty {
+                Text(note.title)
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: 240, alignment: .trailing)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    private var footerBar: some View {
+        HStack(spacing: 12) {
+            Button("Chiudi") {
+                isPresented = false
+            }
+            .keyboardShortcut(.cancelAction)
+
+            Spacer()
+
+            Button {
+                schedulePreviewRender()
+            } label: {
+                Label("Aggiorna anteprima", systemImage: "arrow.clockwise")
+            }
+            .disabled(isRenderingPreview)
+
+            Button {
+                isPresented = false
+                onExport()
+            } label: {
+                Label(
+                    selectedNotes.count == 1 ? "Esporta PDF" : "Esporta \(selectedNotes.count) PDF",
+                    systemImage: "square.and.arrow.down"
+                )
+            }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
+            .disabled(selectedNotes.isEmpty)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    // MARK: - Preview Pane
+
+    private var previewPane: some View {
+        ZStack {
+            if let document = previewDocument {
+                PDFKitPreviewRepresentable(document: document)
+            } else if let error = previewError {
+                VStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.largeTitle)
+                        .foregroundColor(.orange)
+                    Text(error)
+                        .font(.callout)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                }
+            } else {
+                VStack(spacing: 8) {
+                    ProgressView()
+                    Text("Generazione anteprima…")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+        .background(SwiftUI.Color(nsColor: .windowBackgroundColor))
+    }
+
+    // MARK: - Inspector Pane
+
+    private var inspectorPane: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $selectedTab) {
+                ForEach(InspectorTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(12)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    switch selectedTab {
+                    case .preset:
+                        presetTabContent
+                    case .global:
+                        globalTabContent
+                    case .components:
+                        componentsTabContent
+                    case .attachments:
+                        attachmentsTabContent
+                    }
+                }
+                .padding(14)
+            }
+        }
+    }
+
+    // MARK: - Tab: Preset
+
+    private var presetTabContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Preset attivo")
+                .font(.subheadline.weight(.semibold))
+
+            Picker("Preset", selection: Binding(
+                get: { presetStore.selectedPresetID },
+                set: { presetStore.applyPreset(id: $0) }
+            )) {
+                ForEach(presetStore.presets) { preset in
+                    Text(preset.name).tag(preset.id)
+                }
+            }
+            .labelsHidden()
+
+            Text("Le modifiche eseguite nell'editor non vengono salvate automaticamente nel preset.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+
+            Divider()
+
+            Button {
+                presetStore.updateSelectedPreset()
+            } label: {
+                Label("Aggiorna \"\(presetStore.selectedPreset.name)\"", systemImage: "square.and.arrow.down")
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(!presetStore.isDirty)
+
+            Button {
+                newPresetName = ""
+                showSavePresetPrompt = true
+            } label: {
+                Label("Salva come nuovo preset…", systemImage: "plus.square.on.square")
+                    .frame(maxWidth: .infinity)
+            }
+
+            Button {
+                presetStore.revertWorkingChanges()
+            } label: {
+                Label("Annulla modifiche non salvate", systemImage: "arrow.uturn.backward")
+                    .frame(maxWidth: .infinity)
+            }
+            .disabled(!presetStore.isDirty)
+
+            if presetStore.selectedPresetID == PDFStylePreset.originalPresetID {
+                Button("Ripristina preset Originale di fabbrica") {
+                    presetStore.resetOriginalToFactory()
+                }
+                .font(.caption)
+                .foregroundColor(.secondary)
+            } else {
+                Button(role: .destructive) {
+                    presetStore.deletePreset(id: presetStore.selectedPresetID)
+                } label: {
+                    Label("Elimina preset selezionato", systemImage: "trash")
+                        .frame(maxWidth: .infinity)
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab: Global
+
+    private var globalTabContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Group {
+                Text("Pagina").font(.subheadline.weight(.semibold))
+                Picker("Formato", selection: $presetStore.workingPreset.global.pageSize) {
+                    ForEach(PDFConfiguration.PageSize.allCases, id: \.self) { size in
+                        Text(size.rawValue).tag(size)
+                    }
+                }
+                Picker("Orientamento", selection: $presetStore.workingPreset.global.orientation) {
+                    ForEach(PDFPageOrientation.allCases) { orientation in
+                        Text(orientation.displayName).tag(orientation)
+                    }
+                }
+            }
+
+            Divider()
+
+            Group {
+                Text("Tipografia base").font(.subheadline.weight(.semibold))
+                Picker("Carattere", selection: $presetStore.workingPreset.global.fontFamily) {
+                    ForEach(HTMLConfiguration.FontFamily.allCases, id: \.self) { family in
+                        Text(family.rawValue).tag(family)
+                    }
+                }
+
+                labeledSlider(
+                    title: "Dimensione",
+                    value: $presetStore.workingPreset.global.fontSizePt,
+                    range: 8...22,
+                    step: 0.5,
+                    unit: "pt"
+                )
+                labeledSlider(
+                    title: "Interlinea",
+                    value: $presetStore.workingPreset.global.lineHeight,
+                    range: 1.0...2.4,
+                    step: 0.05,
+                    unit: "×"
+                )
+                labeledSlider(
+                    title: "Spaziatura paragrafo",
+                    value: $presetStore.workingPreset.global.paragraphSpacingPt,
+                    range: 0...28,
+                    step: 1,
+                    unit: "pt"
+                )
+            }
+
+            Divider()
+
+            Group {
+                Text("Margini (pt)").font(.subheadline.weight(.semibold))
+                HStack {
+                    labeledStepper("Sopra", value: $presetStore.workingPreset.global.margins.topPt, range: 0...120)
+                    labeledStepper("Sotto", value: $presetStore.workingPreset.global.margins.bottomPt, range: 0...120)
+                }
+                HStack {
+                    labeledStepper("Sinistra", value: $presetStore.workingPreset.global.margins.leftPt, range: 0...120)
+                    labeledStepper("Destra", value: $presetStore.workingPreset.global.margins.rightPt, range: 0...120)
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab: Components
+
+    private var componentsTabContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Regole componenti")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Button {
+                    addCustomRule()
+                } label: {
+                    Label("Aggiungi", systemImage: "plus")
+                }
+                .controlSize(.small)
+            }
+
+            ForEach($presetStore.workingPreset.rules) { $rule in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Toggle("", isOn: $rule.enabled)
+                            .labelsHidden()
+                        TextField("Nome componente", text: $rule.name)
+                            .textFieldStyle(.plain)
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Button {
+                            selectedRuleID = (selectedRuleID == rule.id) ? nil : rule.id
+                        } label: {
+                            Image(systemName: selectedRuleID == rule.id ? "chevron.up" : "chevron.down")
+                        }
+                        .buttonStyle(.borderless)
+                    }
+
+                    Text(rule.conditions.map(\.shortDescription).joined(separator: rule.matchMode == .all ? " · " : " oppure "))
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+
+                    if selectedRuleID == rule.id {
+                        Divider()
+                        componentRuleEditor(rule: $rule)
+                    }
+                }
+                .padding(8)
+                .background(SwiftUI.Color(nsColor: .controlBackgroundColor))
+                .cornerRadius(6)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func componentRuleEditor(rule: Binding<ComponentRule>) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Corrispondenza", selection: rule.matchMode) {
+                ForEach(RuleMatchMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
+            .controlSize(.small)
+
+            optionalSliderRow(
+                title: "Dimensione font",
+                value: rule.style.fontSizePt,
+                defaultValue: presetStore.workingPreset.global.fontSizePt,
+                range: 8...36,
+                step: 0.5,
+                unit: "pt"
+            )
+            optionalSliderRow(
+                title: "Interlinea",
+                value: rule.style.lineHeight,
+                defaultValue: presetStore.workingPreset.global.lineHeight,
+                range: 1.0...2.6,
+                step: 0.05,
+                unit: "×"
+            )
+            optionalSliderRow(
+                title: "Spazio sopra",
+                value: rule.style.spaceBeforePt,
+                defaultValue: 0,
+                range: 0...48,
+                step: 1,
+                unit: "pt"
+            )
+            optionalSliderRow(
+                title: "Spazio sotto",
+                value: rule.style.spaceAfterPt,
+                defaultValue: presetStore.workingPreset.global.paragraphSpacingPt,
+                range: 0...48,
+                step: 1,
+                unit: "pt"
+            )
+
+            Toggle("Nuova pagina prima", isOn: rule.style.pageBreakBefore)
+                .controlSize(.small)
+            Toggle("Tieni con elemento successivo", isOn: rule.style.keepWithNext)
+                .controlSize(.small)
+            Toggle("Evita spezzamento interno", isOn: rule.style.avoidBreakInside)
+                .controlSize(.small)
+
+            HStack {
+                Spacer()
+                Button(role: .destructive) {
+                    presetStore.workingPreset.rules.removeAll { $0.id == rule.wrappedValue.id }
+                } label: {
+                    Label("Rimuovi regola", systemImage: "trash")
+                }
+                .controlSize(.small)
+            }
+        }
+    }
+
+    // MARK: - Tab: Attachments
+
+    private var attachmentsTabContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Allegati PDF")
+                .font(.subheadline.weight(.semibold))
+
+            Picker("Visualizzazione", selection: $presetStore.workingPreset.attachments.mode) {
+                ForEach(PDFAttachmentDisplayMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
+
+            if presetStore.workingPreset.attachments.mode == .inlinePages {
+                Picker("Pagine/slide per foglio", selection: $presetStore.workingPreset.attachments.pagesPerSheet) {
+                    ForEach(PDFPagesPerSheet.allCases) { option in
+                        Text(option.displayName).tag(option)
+                    }
+                }
+                Toggle("Mantieni anche il PDF originale incorporato", isOn: $presetStore.workingPreset.attachments.keepOriginalEmbedded)
+            }
+
+            Text("La modalità N-up compone vettorialmente 1, 2, 4 o 6 pagine/slide del PDF allegato per foglio esportato.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+    }
+
+    // MARK: - Save New Preset Sheet
+
+    private var saveNewPresetDialog: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Salva come nuovo preset")
+                .font(.headline)
+            TextField("Nome preset", text: $newPresetName)
+                .textFieldStyle(.roundedBorder)
+            HStack {
+                Spacer()
+                Button("Annulla") { showSavePresetPrompt = false }
+                Button("Salva") {
+                    presetStore.saveAsNewPreset(name: newPresetName)
+                    showSavePresetPrompt = false
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(width: 340)
+    }
+
+    // MARK: - Helpers
+
+    private func addCustomRule() {
+        let nextPriority = (presetStore.workingPreset.rules.map(\.priority).max() ?? 0) + 10
+        let rule = ComponentRule(
+            name: "Nuova componente",
+            priority: nextPriority,
+            conditions: [.textPrefix(value: ">>", caseSensitive: false)],
+            style: .empty
+        )
+        presetStore.workingPreset.rules.append(rule)
+        selectedRuleID = rule.id
+    }
+
+    private func labeledSlider(
+        title: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        step: Double,
+        unit: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title).font(.caption)
+                Spacer()
+                Text("\(formatCSSNumber(value.wrappedValue))\(unit)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(.secondary)
+            }
+            Slider(value: value, in: range, step: step)
+        }
+    }
+
+    private func labeledStepper(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("\(title): \(formatCSSNumber(value.wrappedValue))").font(.caption2)
+            Stepper("", value: value, in: range, step: 4)
+                .labelsHidden()
+        }
+    }
+
+    private func optionalSliderRow(
+        title: String,
+        value: Binding<Double?>,
+        defaultValue: Double,
+        range: ClosedRange<Double>,
+        step: Double,
+        unit: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Toggle(title, isOn: Binding(
+                    get: { value.wrappedValue != nil },
+                    set: { enabled in value.wrappedValue = enabled ? defaultValue : nil }
+                ))
+                .font(.caption)
+                .controlSize(.small)
+                Spacer()
+                if let current = value.wrappedValue {
+                    Text("\(formatCSSNumber(current))\(unit)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundColor(.secondary)
+                } else {
+                    Text("Eredita")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+            }
+            if let current = value.wrappedValue {
+                Slider(
+                    value: Binding(get: { current }, set: { value.wrappedValue = $0 }),
+                    in: range,
+                    step: step
+                )
+            }
+        }
+    }
+
+    private func schedulePreviewRender() {
+        guard let note = activeNote else {
+            previewDocument = nil
+            return
+        }
+        isRenderingPreview = true
+        previewError = nil
+
+        let preset = presetStore.workingPreset
+        // Sync global settings back into the active PDF configuration used by the renderer.
+        exportViewModel.configurations.pdf.pageSize = preset.global.pageSize
+        exportViewModel.configurations.pdf.htmlConfiguration.fontFamily = preset.global.fontFamily
+        exportViewModel.configurations.pdf.htmlConfiguration.fontSizePoints = preset.global.fontSizePt
+        exportViewModel.configurations.pdf.htmlConfiguration.marginSize = preset.global.margins.topPt
+        exportViewModel.configurations.pdf.htmlConfiguration.marginUnit = .pt
+        exportViewModel.configurations.pdf.attachmentMode = (preset.attachments.mode == .embedOnly) ? .embedOnly : .previewAndEmbed
+
+        Task {
+            do {
+                let data = try await exportViewModel.generatePDFPreviewData(for: note)
+                guard let document = PDFDocument(data: data) else {
+                    await MainActor.run {
+                        self.previewError = "Il PDF di anteprima non è valido."
+                        self.isRenderingPreview = false
+                    }
+                    return
+                }
+                await MainActor.run {
+                    self.previewDocument = document
+                    self.isRenderingPreview = false
+                }
+            } catch {
+                await MainActor.run {
+                    self.previewError = error.localizedDescription
+                    self.isRenderingPreview = false
+                }
+            }
+        }
+    }
+}
+
+private struct PDFKitPreviewRepresentable: NSViewRepresentable {
+    let document: PDFDocument
+
+    func makeNSView(context: Context) -> PDFView {
+        let view = PDFView()
+        view.autoScales = true
+        view.displayMode = .singlePageContinuous
+        view.document = document
+        return view
+    }
+
+    func updateNSView(_ nsView: PDFView, context: Context) {
+        if nsView.document !== document {
+            nsView.document = document
+        }
+    }
+}
