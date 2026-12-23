@@ -33,6 +33,7 @@ struct PDFEditorSheet: View {
     @State private var isRenderingPreview: Bool = false
     @State private var previewTask: Task<Void, Never>?
     @State private var previewGeneration: Int = 0
+    @State private var previewCache = PDFPreviewSessionCache(maxRenderedEntries: 10)
     @State private var newPresetName: String = ""
     @State private var showSavePresetPrompt: Bool = false
     @State private var selectedRuleID: UUID?
@@ -66,6 +67,9 @@ struct PDFEditorSheet: View {
         .onDisappear {
             previewTask?.cancel()
             previewTask = nil
+            previewCache.clear()
+            exportViewModel.previewSessionCache = nil
+            exportViewModel.skipPDFFileEmbeddingForPreview = false
         }
         .onChange(of: presetStore.workingPreset) { _ in
             schedulePreviewRender(debounced: true)
@@ -817,6 +821,8 @@ struct PDFEditorSheet: View {
 
         // Sync global settings back into the active PDF configuration used by the renderer.
         exportViewModel.activePDFPreset = preset
+        exportViewModel.previewSessionCache = previewCache
+        exportViewModel.skipPDFFileEmbeddingForPreview = false
         exportViewModel.configurations.pdf.pageSize = preset.global.pageSize
         exportViewModel.configurations.pdf.htmlConfiguration.fontFamily = preset.global.fontFamily
         exportViewModel.configurations.pdf.htmlConfiguration.fontSizePoints = preset.global.fontSizePt

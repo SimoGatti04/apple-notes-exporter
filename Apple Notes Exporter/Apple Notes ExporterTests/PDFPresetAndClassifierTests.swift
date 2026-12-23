@@ -108,6 +108,34 @@ final class PDFPresetAndClassifierTests: XCTestCase {
         XCTAssertEqual(PDFDocument(data: sixUp)?.pageCount, 1)
     }
 
+    // MARK: - Preview Session Cache
+
+    func test_previewSessionCacheSupportsNUpAndLRUEviction() {
+        let cache = PDFPreviewSessionCache(maxRenderedEntries: 2)
+        let size = CGSize(width: 595, height: 842)
+        let sample = Data([1, 2, 3])
+
+        // N-up cache
+        XCTAssertNil(cache.nUpData(for: "att-1", pagesPerSheet: .four, sheetSize: size))
+        cache.storeNUpData(sample, for: "att-1", pagesPerSheet: .four, sheetSize: size)
+        XCTAssertEqual(cache.nUpData(for: "att-1", pagesPerSheet: .four, sheetSize: size), sample)
+        XCTAssertNil(cache.nUpData(for: "att-1", pagesPerSheet: .two, sheetSize: size))
+
+        // LRU eviction (capacity = 2)
+        let preset = PDFStylePreset.defaultOriginal
+        cache.storeRenderedPDFData(Data([10]), for: "n1", preset: preset)
+        cache.storeRenderedPDFData(Data([20]), for: "n2", preset: preset)
+        _ = cache.renderedPDFData(for: "n1", preset: preset) // touch n1 so n2 is oldest
+        cache.storeRenderedPDFData(Data([30]), for: "n3", preset: preset)
+
+        XCTAssertEqual(cache.renderedPDFData(for: "n1", preset: preset), Data([10]))
+        XCTAssertNil(cache.renderedPDFData(for: "n2", preset: preset))
+        XCTAssertEqual(cache.renderedPDFData(for: "n3", preset: preset), Data([30]))
+
+        cache.clear()
+        XCTAssertNil(cache.renderedPDFData(for: "n1", preset: preset))
+    }
+
     private func makeSyntheticPDF(pageCount: Int) throws -> Data {
         let data = NSMutableData()
         var mediaBox = CGRect(x: 0, y: 0, width: 400, height: 300)

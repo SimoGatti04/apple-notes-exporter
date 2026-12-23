@@ -411,6 +411,13 @@ class ExportViewModel: ObservableObject {
     /// When `nil`, the legacy PDF profile path is preserved unchanged.
     var activePDFPreset: PDFStylePreset?
 
+    /// When true (used only during live preview), skips embedding original PDF
+    /// bytes via `PDFEmbeddedFileWriter` to keep preview updates fast.
+    var skipPDFFileEmbeddingForPreview: Bool = false
+
+    /// Optional session cache shared across preview updates in `PDFEditorSheet`.
+    var previewSessionCache: PDFPreviewSessionCache?
+
 
     func exportNotes(
         _ notes: [NotesNote],
@@ -693,9 +700,15 @@ class ExportViewModel: ObservableObject {
     /// used by export, while keeping its temporary files and diagnostics isolated
     /// from the user's selected destination and from the active export model.
     func generatePDFPreviewData(for note: NotesNote) async throws -> Data {
+        if let cached = previewSessionCache?.renderedPDFData(for: note.id, preset: activePDFPreset) {
+            return cached
+        }
+
         let previewRenderer = ExportViewModel(repository: repository, databasePath: databasePath)
         previewRenderer.configurations = configurations
         previewRenderer.activePDFPreset = activePDFPreset
+        previewRenderer.skipPDFFileEmbeddingForPreview = true
+        previewRenderer.previewSessionCache = previewSessionCache
         previewRenderer.suppressExportLogMessages = true
 
         let directory = FileManager.default.temporaryDirectory
@@ -722,6 +735,7 @@ class ExportViewModel: ObservableObject {
             guard PDFDocument(data: data)?.pageCount ?? 0 > 0 else {
                 throw ExportError.invalidGeneratedPDF
             }
+            previewSessionCache?.storeRenderedPDFData(data, for: note.id, preset: activePDFPreset)
             return data
         case .cancelled:
             throw CancellationError()
@@ -919,12 +933,30 @@ class ExportViewModel: ObservableObject {
                     var appendedPages = 0
                     var renderedAttachmentIDs = Set<String>()
                     for insertion in flatPDFInsertions where renderedAttachmentIDs.insert(insertion.attachmentID).inserted {
-                        guard let nUpData = try? PDFAttachmentNUpRenderer.renderNUp(
+                        let cachedNUp = previewSessionCache?.nUpData(
+                            for: insertion.attachmentID,
+                            pagesPerSheet: preset.attachments.pagesPerSheet,
+                            sheetSize: pageSizeCG
+                        )
+                        let nUpData: Data
+                        if let cachedNUp {
+                            nUpData = cachedNUp
+                        } else if let rendered = try? PDFAttachmentNUpRenderer.renderNUp(
                             sourcePDFData: insertion.data,
                             pagesPerSheet: preset.attachments.pagesPerSheet,
                             sheetSize: pageSizeCG
-                        ),
-                        let nUpDoc = PDFDocument(data: nUpData) else {
+                        ) {
+                            nUpData = rendered
+                            previewSessionCache?.storeNUpData(
+                                rendered,
+                                for: insertion.attachmentID,
+                                pagesPerSheet: preset.attachments.pagesPerSheet,
+                                sheetSize: pageSizeCG
+                            )
+                        } else {
+                            continue
+                        }
+                        guard let nUpDoc = PDFDocument(data: nUpData) else {
                             continue
                         }
                         for idx in 0..<nUpDoc.pageCount {
@@ -944,9 +976,9 @@ class ExportViewModel: ObservableObject {
                 }
             }
 
-            let shouldEmbedOriginalFiles = activePDFPreset.map {
+            let shouldEmbedOriginalFiles = !skipPDFFileEmbeddingForPreview && (activePDFPreset.map {
                 $0.attachments.mode != .inlinePages || $0.attachments.keepOriginalEmbedded
-            } ?? true
+            } ?? true)
 
             if shouldEmbedOriginalFiles && !flatPDFInsertions.isEmpty {
                 try Task.checkCancellation()
