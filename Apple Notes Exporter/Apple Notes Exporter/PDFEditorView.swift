@@ -113,7 +113,7 @@ struct PDFEditorSheet: View {
             if selectedRuleID == nil {
                 selectedRuleID = presetStore.workingPreset.rules.first?.id
             }
-            schedulePreviewRender(debounced: false)
+            schedulePreviewRender()
         }
         .onDisappear {
             previewTask?.cancel()
@@ -123,13 +123,13 @@ struct PDFEditorSheet: View {
             exportViewModel.skipPDFFileEmbeddingForPreview = false
         }
         .onChange(of: presetStore.workingPreset) { _ in
-            schedulePreviewRender(debounced: previewMode == .paginatedPDF)
+            schedulePreviewRender()
         }
         .onChange(of: activeNoteIndex) { _ in
-            schedulePreviewRender(debounced: false)
+            schedulePreviewRender()
         }
         .onChange(of: previewMode) { _ in
-            schedulePreviewRender(debounced: false)
+            schedulePreviewRender()
         }
         .sheet(isPresented: $showSavePresetPrompt) {
             saveNewPresetDialog
@@ -244,7 +244,7 @@ struct PDFEditorSheet: View {
             Spacer()
 
             Button {
-                schedulePreviewRender(debounced: false)
+                schedulePreviewRender()
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
@@ -302,7 +302,7 @@ struct PDFEditorSheet: View {
                 HStack(spacing: 6) {
                     ProgressView()
                         .controlSize(.small)
-                    Text("Aggiornamento…")
+                    Text("Aggiornamento anteprima…")
                         .font(.caption2.weight(.medium))
                 }
                 .padding(.horizontal, 10)
@@ -310,6 +310,7 @@ struct PDFEditorSheet: View {
                 .background(.regularMaterial)
                 .cornerRadius(8)
                 .padding(12)
+                .allowsHitTesting(false)
             }
         }
         .background(SwiftUI.Color(nsColor: .windowBackgroundColor))
@@ -976,7 +977,7 @@ struct PDFEditorSheet: View {
         }
     }
 
-    private func schedulePreviewRender(debounced: Bool) {
+    private func schedulePreviewRender() {
         previewTask?.cancel()
         previewTask = nil
 
@@ -1007,9 +1008,10 @@ struct PDFEditorSheet: View {
             let rulesChanged = (lastClassifiedNoteID != note.id) || (lastClassifiedRules != preset.rules)
 
             if let cachedRaw = rawHTMLByNoteID[note.id] {
+                let cardCSS = ExportViewModel.pdfAttachmentCardCSS
                 previewTask = Task {
                     let css = await Task.detached(priority: .userInitiated) {
-                        PDFComponentClassifier.generateCSS(for: preset) + "\n" + ExportViewModel.pdfAttachmentCardCSS
+                        PDFComponentClassifier.generateCSS(for: preset) + "\n" + cardCSS
                     }.value
                     let body: String?
                     if rulesChanged {
@@ -1041,10 +1043,11 @@ struct PDFEditorSheet: View {
                     let raw = try await exportViewModel.generateLivePreviewBodyHTML(for: note)
                     guard !Task.isCancelled else { return }
                     let rules = preset.rules
+                    let cardCSS = ExportViewModel.pdfAttachmentCardCSS
                     let (classified, css) = await Task.detached(priority: .userInitiated) {
                         (
                             PDFComponentClassifier.classifyHTML(raw, rules: rules),
-                            PDFComponentClassifier.generateCSS(for: preset) + "\n" + ExportViewModel.pdfAttachmentCardCSS
+                            PDFComponentClassifier.generateCSS(for: preset) + "\n" + cardCSS
                         )
                     }.value
                     guard !Task.isCancelled else { return }
@@ -1075,13 +1078,6 @@ struct PDFEditorSheet: View {
         previewError = nil
 
         previewTask = Task {
-            if debounced {
-                do {
-                    try await Task.sleep(nanoseconds: 350_000_000)
-                } catch {
-                    return
-                }
-            }
             guard !Task.isCancelled else { return }
 
             do {
