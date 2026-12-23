@@ -94,9 +94,12 @@ final class PDFPresetAndClassifierTests: XCTestCase {
         XCTAssertTrue(css.contains("margin-top: 28pt"))
         XCTAssertTrue(css.contains("margin-bottom: 32pt"))
         XCTAssertTrue(css.contains("line-height: 2.1"))
-        // Only highlight color classes use !important; monostyle/component rules must not block overrides.
-        let monoSection = css.components(separatedBy: ".ane-highlight-yellow").first ?? ""
-        XCTAssertFalse(monoSection.contains("!important"))
+        // Base monostyle rule must not carry !important; explicit component overrides do so they beat inline HTML styles.
+        let baseMonoPart = css.components(separatedBy: ".ane-highlight-yellow").first ?? ""
+        XCTAssertFalse(baseMonoPart.contains("!important"))
+        XCTAssertTrue(css.contains("margin-top: 28pt !important"))
+        XCTAssertTrue(css.contains("margin-bottom: 32pt !important"))
+        XCTAssertTrue(css.contains("line-height: 2.1 !important"))
     }
 
     func test_classifierMatchesMonostyleAndHighlight() {

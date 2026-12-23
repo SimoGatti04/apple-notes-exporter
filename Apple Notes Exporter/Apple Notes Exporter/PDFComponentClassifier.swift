@@ -82,6 +82,13 @@ enum PDFComponentClassifier {
             max-width: 100%;
             overflow-wrap: anywhere;
             text-align: \(g.textAlignment.rawValue);
+            line-height: \(formatCSSNumber(g.lineHeight));
+        }
+
+        .ane-content p,
+        .ane-content li,
+        .ane-content div {
+            line-height: \(formatCSSNumber(g.lineHeight));
         }
 
         .ane-content p {
@@ -131,7 +138,7 @@ enum PDFComponentClassifier {
             guard !declarations.isEmpty else { continue }
             css += "\n\n.ane-content .\(rule.cssClassName) {\n"
             for declaration in declarations {
-                css += "    \(declaration);\n"
+                css += "    \(declaration) !important;\n"
             }
             css += "}"
         }
