@@ -21,7 +21,7 @@ enum PDFComponentClassifier {
             .sorted { $0.priority < $1.priority }
 
         guard !activeRules.isEmpty, !normalizedHTML.isEmpty else {
-            return normalizedHTML
+            return tagImagesForResizing(in: normalizedHTML)
         }
 
         // Fast linear O(N) top-level block scan: never runs backtracking regexes over multi-MB base64 blobs.
@@ -93,6 +93,42 @@ enum PDFComponentClassifier {
             cursor = blockEnd
         }
 
+        return tagImagesForResizing(in: output)
+    }
+
+    /// Assigns stable sequential `data-ane-img-index="N"` attributes to inline content images
+    /// (never touching PDF attachment preview thumbnails or scanning base64 payload bytes).
+    static func tagImagesForResizing(in html: String) -> String {
+        guard html.contains("<img") else { return html }
+        var output = ""
+        output.reserveCapacity(html.count + 128)
+        let nsHTML = html as NSString
+        var cursor = 0
+        let total = nsHTML.length
+        var imgIndex = 0
+
+        while cursor < total {
+            let found = nsHTML.range(of: "<img", options: [.caseInsensitive], range: NSRange(location: cursor, length: total - cursor))
+            guard found.location != NSNotFound else {
+                output += nsHTML.substring(with: NSRange(location: cursor, length: total - cursor))
+                break
+            }
+            output += nsHTML.substring(with: NSRange(location: cursor, length: found.location - cursor))
+
+            let insertPos = found.location + found.length
+            let tagClose = nsHTML.range(of: ">", options: [], range: NSRange(location: insertPos, length: total - insertPos))
+            let attrEnd = tagClose.location != NSNotFound ? tagClose.location : min(total, insertPos + 200)
+            let imgAttributes = nsHTML.substring(with: NSRange(location: insertPos, length: max(0, attrEnd - insertPos)))
+            let isAttachmentPreview = imgAttributes.contains("ane-pdf-attachment-preview")
+            let alreadyTagged = imgAttributes.contains("data-ane-img-index=")
+
+            output += nsHTML.substring(with: found)
+            if !isAttachmentPreview && !alreadyTagged {
+                output += " data-ane-img-index=\"\(imgIndex)\""
+                imgIndex += 1
+            }
+            cursor = insertPos
+        }
         return output
     }
 
@@ -255,8 +291,8 @@ enum PDFComponentClassifier {
             margin: 0 0 \(formatCSSNumber(g.paragraphSpacingPt))pt 0;
         }
 
-        .ane-content img {
-            max-width: 100%;
+        .ane-content img:not(.ane-pdf-attachment-preview) {
+            max-width: \(formatCSSNumber(g.maxImageWidthPercent))%;
             height: auto;
         }
 
@@ -313,6 +349,15 @@ enum PDFComponentClassifier {
                 }
                 css += "}"
             }
+        }
+
+        for (indexKey, widthPercent) in preset.imageWidthOverrides.sorted(by: { $0.key < $1.key }) {
+            let clamped = min(100, max(10, widthPercent))
+            css += "\n\n.ane-content img[data-ane-img-index=\"\(indexKey)\"] {\n"
+            css += "    width: \(formatCSSNumber(clamped))% !important;\n"
+            css += "    max-width: 100% !important;\n"
+            css += "    height: auto !important;\n"
+            css += "}"
         }
 
         return css

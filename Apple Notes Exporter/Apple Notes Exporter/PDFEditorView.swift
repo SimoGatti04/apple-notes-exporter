@@ -318,7 +318,14 @@ struct PDFEditorSheet: View {
                         css: liveCSS,
                         margins: presetStore.workingPreset.global.margins,
                         pageSize: presetStore.workingPreset.global.pageSize,
-                        orientation: presetStore.workingPreset.global.orientation
+                        orientation: presetStore.workingPreset.global.orientation,
+                        onImageResized: { indexKey, widthPercent in
+                            if let widthPercent {
+                                presetStore.workingPreset.imageWidthOverrides[indexKey] = widthPercent
+                            } else {
+                                presetStore.workingPreset.imageWidthOverrides.removeValue(forKey: indexKey)
+                            }
+                        }
                     )
                 } else if let error = previewError {
                     previewErrorView(error)
@@ -555,6 +562,34 @@ struct PDFEditorSheet: View {
                 HStack {
                     labeledStepper("Sinistra", value: $presetStore.workingPreset.global.margins.leftPt, range: 0...120)
                     labeledStepper("Destra", value: $presetStore.workingPreset.global.margins.rightPt, range: 0...120)
+                }
+            }
+
+            Divider()
+
+            Group {
+                Text("Immagini incorporate").font(.subheadline.weight(.semibold))
+                labeledSlider(
+                    title: "Larghezza massima",
+                    value: $presetStore.workingPreset.global.maxImageWidthPercent,
+                    range: 20...100,
+                    step: 5,
+                    unit: "%"
+                )
+                Text("In modalità Rapida puoi cliccare un'immagine e trascinare l'angolo in basso a destra per ridimensionarla singolarmente (doppio clic per ripristinarla).")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !presetStore.workingPreset.imageWidthOverrides.isEmpty {
+                    Button {
+                        presetStore.workingPreset.imageWidthOverrides.removeAll()
+                    } label: {
+                        Label(
+                            "Ripristina immagini personalizzate (\(presetStore.workingPreset.imageWidthOverrides.count))",
+                            systemImage: "arrow.uturn.backward"
+                        )
+                    }
+                    .controlSize(.small)
                 }
             }
         }
@@ -1326,8 +1361,9 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
     let margins: PDFPageMargins
     let pageSize: PDFConfiguration.PageSize
     let orientation: PDFPageOrientation
+    var onImageResized: ((String, Double?) -> Void)? = nil
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var isPageLoaded = false
         var lastBodyHTML = ""
         var lastCSS = ""
@@ -1337,6 +1373,24 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
         var pendingMargins: PDFPageMargins?
         var pendingPageSize: CGSize?
         var pendingGeometryKey: String?
+        var onImageResized: ((String, Double?) -> Void)?
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == "aneImageResize",
+                  let payload = message.body as? [String: Any],
+                  let index = payload["index"] as? String else {
+                return
+            }
+            let widthPercent = payload["widthPercent"] as? Double
+            DispatchQueue.main.async {
+                if let widthPercent {
+                    let clamped = min(100, max(10, widthPercent.rounded()))
+                    self.onImageResized?(index, clamped)
+                } else {
+                    self.onImageResized?(index, nil)
+                }
+            }
+        }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             isPageLoaded = true
@@ -1397,6 +1451,8 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.userContentController.add(context.coordinator, name: "aneImageResize")
+        context.coordinator.onImageResized = onImageResized
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
@@ -1416,6 +1472,7 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         let coord = context.coordinator
+        coord.onImageResized = onImageResized
         if coord.lastCSS != css || coord.lastGeometryKey != geometryKey {
             coord.pendingCSS = css
             coord.pendingMargins = margins
@@ -1499,6 +1556,92 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
             window.addEventListener('load', fitSheet);
             new MutationObserver(fitSheet).observe(document.getElementById('ane-preset-css'), { childList: true, characterData: true, subtree: true });
             fitSheet();
+
+            // Word-like interactive click-and-drag corner resize for inline content images.
+            var selectedImg = null;
+            var overlay = document.createElement('div');
+            overlay.style.cssText = 'position:fixed;border:2px solid #2563eb;pointer-events:none;display:none;z-index:9999;box-sizing:border-box;';
+            var handle = document.createElement('div');
+            handle.style.cssText = 'position:absolute;right:-6px;bottom:-6px;width:12px;height:12px;background:#fff;border:2px solid #2563eb;border-radius:2px;cursor:nwse-resize;pointer-events:auto;';
+            var badge = document.createElement('div');
+            badge.style.cssText = 'position:absolute;right:8px;bottom:-22px;background:#1e293b;color:#fff;font:600 10px -apple-system,sans-serif;padding:2px 6px;border-radius:4px;display:none;white-space:nowrap;';
+            overlay.appendChild(handle);
+            overlay.appendChild(badge);
+            document.body.appendChild(overlay);
+
+            function positionOverlay() {
+                if (!selectedImg || !selectedImg.isConnected) { overlay.style.display = 'none'; return; }
+                var r = selectedImg.getBoundingClientRect();
+                overlay.style.display = 'block';
+                overlay.style.left = r.left + 'px';
+                overlay.style.top = r.top + 'px';
+                overlay.style.width = r.width + 'px';
+                overlay.style.height = r.height + 'px';
+            }
+
+            document.addEventListener('click', function(e) {
+                if (e.target === handle) return;
+                if (e.target.tagName === 'IMG' && !e.target.classList.contains('ane-pdf-attachment-preview') && e.target.hasAttribute('data-ane-img-index')) {
+                    selectedImg = e.target;
+                    positionOverlay();
+                } else {
+                    selectedImg = null;
+                    overlay.style.display = 'none';
+                }
+            });
+
+            document.addEventListener('dblclick', function(e) {
+                if (e.target.tagName === 'IMG' && e.target.hasAttribute('data-ane-img-index')) {
+                    e.target.style.width = '';
+                    var idx = e.target.getAttribute('data-ane-img-index');
+                    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.aneImageResize) {
+                        window.webkit.messageHandlers.aneImageResize.postMessage({ index: idx, widthPercent: null });
+                    }
+                    setTimeout(positionOverlay, 20);
+                }
+            });
+
+            window.addEventListener('scroll', positionOverlay, true);
+            window.addEventListener('resize', positionOverlay);
+
+            handle.addEventListener('mousedown', function(e) {
+                if (!selectedImg) return;
+                e.preventDefault();
+                e.stopPropagation();
+                var startX = e.clientX;
+                var startRect = selectedImg.getBoundingClientRect();
+                var sheet = document.getElementById('ane-content');
+                var sheetStyle = window.getComputedStyle(sheet);
+                var zoom = parseFloat(sheet.style.zoom) || 1;
+                var innerWidth = Math.max(100, (sheet.getBoundingClientRect().width / zoom) - parseFloat(sheetStyle.paddingLeft) - parseFloat(sheetStyle.paddingRight));
+                var startWidth = startRect.width / zoom;
+                var lastPct = Math.round(Math.min(100, Math.max(10, (startWidth / innerWidth) * 100)));
+                badge.textContent = lastPct + '%';
+                badge.style.display = 'block';
+
+                function onMove(ev) {
+                    var delta = (ev.clientX - startX) / zoom;
+                    var nextWidth = Math.max(40, startWidth + delta);
+                    lastPct = Math.round(Math.min(100, Math.max(10, (nextWidth / innerWidth) * 100)));
+                    selectedImg.style.width = lastPct + '%';
+                    selectedImg.style.height = 'auto';
+                    badge.textContent = lastPct + '%';
+                    positionOverlay();
+                }
+
+                function onUp() {
+                    document.removeEventListener('mousemove', onMove);
+                    document.removeEventListener('mouseup', onUp);
+                    badge.style.display = 'none';
+                    var idx = selectedImg.getAttribute('data-ane-img-index');
+                    if (idx !== null && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.aneImageResize) {
+                        window.webkit.messageHandlers.aneImageResize.postMessage({ index: idx, widthPercent: lastPct });
+                    }
+                }
+
+                document.addEventListener('mousemove', onMove);
+                document.addEventListener('mouseup', onUp);
+            });
         })();
         </script>
         </body>

@@ -221,6 +221,24 @@ final class PDFPresetAndClassifierTests: XCTestCase {
         XCTAssertFalse(tagged.contains("</h1><br>"))
     }
 
+    func test_imageTaggingAndCSSOverridesRespectGlobalAndPerImageSizes() {
+        let html = "<p><img src=\"data:image/png;base64,AAAA\"></p><img class=\"ane-pdf-attachment-preview\" src=\"data:image/png;base64,BBBB\"><p><img src=\"data:image/png;base64,CCCC\"></p>"
+        let tagged = PDFComponentClassifier.classifyHTML(html, rules: [])
+
+        XCTAssertTrue(tagged.contains("data-ane-img-index=\"0\""))
+        XCTAssertTrue(tagged.contains("data-ane-img-index=\"1\""))
+        XCTAssertFalse(tagged.contains("data-ane-img-index=\"2\""))
+
+        var preset = PDFStylePreset.defaultOriginal
+        preset.global.maxImageWidthPercent = 80
+        preset.imageWidthOverrides["0"] = 45
+        let css = PDFComponentClassifier.generateCSS(for: preset)
+
+        XCTAssertTrue(css.contains("max-width: 80%"))
+        XCTAssertTrue(css.contains("img[data-ane-img-index=\"0\"]"))
+        XCTAssertTrue(css.contains("width: 45% !important"))
+    }
+
     private func makeSyntheticPDF(pageCount: Int) throws -> Data {
         let data = NSMutableData()
         var mediaBox = CGRect(x: 0, y: 0, width: 400, height: 300)

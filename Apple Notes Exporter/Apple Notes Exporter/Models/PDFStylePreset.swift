@@ -73,10 +73,12 @@ struct PDFGlobalStyle: Codable, Equatable {
     var paragraphSpacingPt: Double
     var textAlignment: PDFTextAlignment
     var textColorHex: String
+    var maxImageWidthPercent: Double
 
     enum CodingKeys: String, CodingKey {
         case pageSize, orientation, margins, fontFamily, fontSizePt
         case lineHeight, paragraphSpacingPt, textAlignment, textColorHex
+        case maxImageWidthPercent
     }
 
     init(
@@ -88,7 +90,8 @@ struct PDFGlobalStyle: Codable, Equatable {
         lineHeight: Double,
         paragraphSpacingPt: Double,
         textAlignment: PDFTextAlignment = .left,
-        textColorHex: String
+        textColorHex: String,
+        maxImageWidthPercent: Double = 100
     ) {
         self.pageSize = pageSize
         self.orientation = orientation
@@ -99,6 +102,7 @@ struct PDFGlobalStyle: Codable, Equatable {
         self.paragraphSpacingPt = paragraphSpacingPt
         self.textAlignment = textAlignment
         self.textColorHex = textColorHex
+        self.maxImageWidthPercent = maxImageWidthPercent
     }
 
     init(from decoder: Decoder) throws {
@@ -112,6 +116,7 @@ struct PDFGlobalStyle: Codable, Equatable {
         paragraphSpacingPt = try c.decode(Double.self, forKey: .paragraphSpacingPt)
         textAlignment = try c.decodeIfPresent(PDFTextAlignment.self, forKey: .textAlignment) ?? .left
         textColorHex = try c.decode(String.self, forKey: .textColorHex)
+        maxImageWidthPercent = try c.decodeIfPresent(Double.self, forKey: .maxImageWidthPercent) ?? 100
     }
 
     static let `default` = PDFGlobalStyle(
@@ -391,6 +396,41 @@ struct PDFStylePreset: Codable, Equatable, Identifiable {
     var global: PDFGlobalStyle
     var attachments: PDFAttachmentSettings
     var rules: [ComponentRule]
+    /// Per-image width percentage overrides keyed by `"<imageIndex>"` (e.g. `"0": 60`).
+    var imageWidthOverrides: [String: Double]
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, isBuiltIn, global, attachments, rules, imageWidthOverrides
+    }
+
+    init(
+        id: UUID,
+        name: String,
+        isBuiltIn: Bool,
+        global: PDFGlobalStyle,
+        attachments: PDFAttachmentSettings,
+        rules: [ComponentRule],
+        imageWidthOverrides: [String: Double] = [:]
+    ) {
+        self.id = id
+        self.name = name
+        self.isBuiltIn = isBuiltIn
+        self.global = global
+        self.attachments = attachments
+        self.rules = rules
+        self.imageWidthOverrides = imageWidthOverrides
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        isBuiltIn = try c.decode(Bool.self, forKey: .isBuiltIn)
+        global = try c.decode(PDFGlobalStyle.self, forKey: .global)
+        attachments = try c.decode(PDFAttachmentSettings.self, forKey: .attachments)
+        rules = try c.decode([ComponentRule].self, forKey: .rules)
+        imageWidthOverrides = try c.decodeIfPresent([String: Double].self, forKey: .imageWidthOverrides) ?? [:]
+    }
 
     /// The single default starting preset ("Originale"), fully editable by the user.
     static let defaultOriginal: PDFStylePreset = PDFStylePreset(
@@ -515,6 +555,7 @@ final class PDFPresetStore: ObservableObject {
         workingPreset.global != selectedPreset.global
             || workingPreset.attachments != selectedPreset.attachments
             || workingPreset.rules != selectedPreset.rules
+            || workingPreset.imageWidthOverrides != selectedPreset.imageWidthOverrides
     }
 
     init(storageURL: URL? = nil) {
