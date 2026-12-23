@@ -134,6 +134,12 @@ struct PDFEditorSheet: View {
         .onChange(of: activeNote?.id) { _ in
             schedulePreviewRender()
         }
+        .onChange(of: selectedNotes.map(\.id)) { _ in
+            if activeNoteIndex >= selectedNotes.count {
+                activeNoteIndex = max(0, selectedNotes.count - 1)
+            }
+            schedulePreviewRender()
+        }
         .onChange(of: previewMode) { _ in
             schedulePreviewRender()
         }
@@ -1151,11 +1157,58 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
     let pageSize: PDFConfiguration.PageSize
     let orientation: PDFPageOrientation
 
-    final class Coordinator {
-        var didLoadShell = false
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        var isPageLoaded = false
         var lastBodyHTML = ""
         var lastCSS = ""
         var lastGeometryKey = ""
+        var pendingBodyHTML: String?
+        var pendingCSS: String?
+        var pendingMargins: PDFPageMargins?
+        var pendingPageSize: CGSize?
+        var pendingGeometryKey: String?
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            isPageLoaded = true
+            flushPendingUpdates(to: webView)
+        }
+
+        func flushPendingUpdates(to webView: WKWebView) {
+            guard isPageLoaded else { return }
+
+            if let css = pendingCSS,
+               let margins = pendingMargins,
+               let pageSize = pendingPageSize,
+               let geometryKey = pendingGeometryKey,
+               (css != lastCSS || geometryKey != lastGeometryKey) {
+                let fullCSS = LiveHTMLPreviewRepresentable.sheetCSS(margins: margins, pageSize: pageSize) + "\n" + css
+                let escapedCSS = LiveHTMLPreviewRepresentable.jsStringLiteral(fullCSS)
+                webView.evaluateJavaScript("""
+                    (function() {
+                        var el = document.getElementById('ane-preset-css');
+                        if (el) { el.textContent = \(escapedCSS); }
+                    })();
+                """, completionHandler: nil)
+                lastCSS = css
+                lastGeometryKey = geometryKey
+                pendingCSS = nil
+                pendingMargins = nil
+                pendingPageSize = nil
+                pendingGeometryKey = nil
+            }
+
+            if let body = pendingBodyHTML, body != lastBodyHTML {
+                let escapedBody = LiveHTMLPreviewRepresentable.jsStringLiteral(body)
+                webView.evaluateJavaScript("""
+                    (function() {
+                        var el = document.getElementById('ane-content');
+                        if (el) { el.innerHTML = \(escapedBody); }
+                    })();
+                """, completionHandler: nil)
+                lastBodyHTML = body
+                pendingBodyHTML = nil
+            }
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -1175,6 +1228,7 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
         webView.setValue(false, forKey: "drawsBackground")
         let shell = Self.makeDocumentHTML(
             bodyHTML: bodyHTML,
@@ -1182,41 +1236,26 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
             margins: margins,
             pageSize: resolvedPageSize
         )
-        webView.loadHTMLString(shell, baseURL: nil)
-        context.coordinator.didLoadShell = true
+        context.coordinator.isPageLoaded = false
         context.coordinator.lastBodyHTML = bodyHTML
         context.coordinator.lastCSS = css
         context.coordinator.lastGeometryKey = geometryKey
+        webView.loadHTMLString(shell, baseURL: nil)
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         let coord = context.coordinator
-        guard coord.didLoadShell else { return }
-
         if coord.lastCSS != css || coord.lastGeometryKey != geometryKey {
-            let fullCSS = Self.sheetCSS(margins: margins, pageSize: resolvedPageSize) + "\n" + css
-            let escapedCSS = Self.jsStringLiteral(fullCSS)
-            webView.evaluateJavaScript("""
-                (function() {
-                    var el = document.getElementById('ane-preset-css');
-                    if (el) { el.textContent = \(escapedCSS); }
-                })();
-            """, completionHandler: nil)
-            coord.lastCSS = css
-            coord.lastGeometryKey = geometryKey
+            coord.pendingCSS = css
+            coord.pendingMargins = margins
+            coord.pendingPageSize = resolvedPageSize
+            coord.pendingGeometryKey = geometryKey
         }
-
         if coord.lastBodyHTML != bodyHTML {
-            let escapedBody = Self.jsStringLiteral(bodyHTML)
-            webView.evaluateJavaScript("""
-                (function() {
-                    var el = document.getElementById('ane-content');
-                    if (el) { el.innerHTML = \(escapedBody); }
-                })();
-            """, completionHandler: nil)
-            coord.lastBodyHTML = bodyHTML
+            coord.pendingBodyHTML = bodyHTML
         }
+        coord.flushPendingUpdates(to: webView)
     }
 
     private static func sheetCSS(margins: PDFPageMargins, pageSize: CGSize) -> String {
