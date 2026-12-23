@@ -408,6 +408,94 @@ struct AppleNotesExporterView: View {
         .padding(.top, 2)
     }
 
+    private var emptySelectionWorkspace: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Apple Notes Exporter")
+                    .font(.headline)
+                Spacer()
+                Menu {
+                    Button("Opzioni avanzate…") { showAdvancedOutputOptionsView = true }
+                    Divider()
+                    Button("Permessi e licenza…") { showLicensePermissionsView = true }
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 16, weight: .medium))
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .accessibilityLabel("Impostazioni")
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            Spacer()
+
+            VStack(spacing: 18) {
+                Image(systemName: "doc.richtext")
+                    .font(.system(size: 52, weight: .light))
+                    .foregroundColor(.accentColor)
+
+                VStack(spacing: 6) {
+                    Text("Prepara le tue note per l'esportazione PDF")
+                        .font(.title2.weight(.semibold))
+                    Text("Scegli una o più note per aprire subito l'anteprima e personalizzare layout, componenti, preset e allegati.")
+                        .font(.callout)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 460)
+                }
+
+                Button {
+                    showNoteSelectorView = true
+                } label: {
+                    Label("Scegli note da esportare…", systemImage: "checklist")
+                        .font(.headline)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .keyboardShortcut(.defaultAction)
+                .disabled(notesViewModel.loadingState.isLoading)
+
+                HStack(spacing: 8) {
+                    Text("Preset attivo:")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Picker("Preset", selection: Binding(
+                        get: { presetStore.selectedPresetID },
+                        set: { presetStore.applyPreset(id: $0) }
+                    )) {
+                        ForEach(presetStore.presets) { preset in
+                            Text(preset.name).tag(preset.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 180)
+                    .controlSize(.small)
+                }
+                .padding(.top, 4)
+
+                if notesViewModel.loadingState.isLoading {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Caricamento libreria Note…")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+            .padding(32)
+
+            Spacer()
+        }
+        .background(SwiftUI.Color(nsColor: .windowBackgroundColor))
+    }
+
     private var presetSelectorSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -613,97 +701,24 @@ struct AppleNotesExporterView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(spacing: 12) {
-                    Text("Apple Notes Exporter")
-                        .font(.title2.weight(.semibold))
-                    Spacer()
-
-                    Menu {
-                        if selectedFormat.hasOptionsSheet {
-                            Button("Preferenze formato…") { showFormatOptionsView = true }
-                        }
-                        Button("Opzioni avanzate…") { showAdvancedOutputOptionsView = true }
-                            .accessibilityIdentifier("advancedOutputOptionsButton")
-                        Divider()
-                        Button("Permessi e licenza…") { showLicensePermissionsView = true }
-                    } label: {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 18, weight: .medium))
-                            .frame(width: 38, height: 38)
-                            .contentShape(Rectangle())
-                    }
-                    .menuStyle(.borderlessButton)
-                    .accessibilityLabel("Impostazioni")
-                    .accessibilityIdentifier("settingsMenu")
-                }
-
-                notesCard
-
-                Divider()
-
-                presetSelectorSection
-
-                destinationCard
-
-                if showSyncWarning {
-                    Label(
-                        "La sincronizzazione aggiorna i file già presenti. \(lastSyncedText)",
-                        systemImage: "exclamationmark.triangle.fill"
-                    )
-                    .font(.caption)
-                    .foregroundColor(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-
-                HStack(spacing: 12) {
-                    Button {
-                        showPDFPreview = true
-                    } label: {
-                        Label("Apri anteprima e personalizza", systemImage: "eye")
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 48)
-                            .font(.headline)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(
-                        notesViewModel.selectedCount == 0
-                            || notesViewModel.loadingState.isLoading
-                    )
-                    .accessibilityIdentifier("previewButton")
-
-                    Button(action: triggerExportNotes) {
-                        Label(
-                            exportButtonTitle,
-                            systemImage: "square.and.arrow.down"
-                        )
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 48)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(
-                        notesViewModel.selectedCount == 0
-                            || outputPath.isEmpty
-                            || notesViewModel.loadingState.isLoading
-                    )
-                    .accessibilityIdentifier("exportButton")
-                }
-
-                if notesViewModel.selectedCount == 0 || outputPath.isEmpty {
-                    Text(notesViewModel.selectedCount == 0
-                         ? "Scegli almeno una nota per continuare."
-                         : "Scegli una destinazione per continuare.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                }
+        Group {
+            if notesViewModel.selectedCount == 0 {
+                emptySelectionWorkspace
+            } else {
+                PDFEditorWorkspace(
+                    exportViewModel: exportViewModel,
+                    presetStore: presetStore,
+                    selectedNotes: notesViewModel.selectedNotes,
+                    destinationLabel: outputPath.isEmpty ? nil : URL(fileURLWithPath: outputPath).lastPathComponent,
+                    onChooseNotes: { showNoteSelectorView = true },
+                    onChooseDestination: selectOutputFolder,
+                    onShowAdvancedOptions: { showAdvancedOutputOptionsView = true },
+                    onShowLicensePermissions: { showLicensePermissionsView = true },
+                    onExport: triggerExportNotes
+                )
             }
-            .padding(22)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minWidth: 540, idealWidth: 660, minHeight: 620, idealHeight: 720)
+        .frame(minWidth: 940, idealWidth: 1180, minHeight: 620, idealHeight: 760)
         .onAppear {
             showSyncWarning = exportViewModel.configurations.incrementalSync
             normalizeOutputPathForContainer()

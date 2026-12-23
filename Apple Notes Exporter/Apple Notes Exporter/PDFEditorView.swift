@@ -11,12 +11,49 @@ import PDFKit
 import SwiftUI
 import WebKit
 
+/// Full-window main workspace promoted from the former preview modal sheet.
+struct PDFEditorWorkspace: View {
+    @ObservedObject var exportViewModel: ExportViewModel
+    @ObservedObject var presetStore: PDFPresetStore
+    let selectedNotes: [NotesNote]
+    let destinationLabel: String?
+    var onChooseNotes: () -> Void
+    var onChooseDestination: () -> Void
+    var onShowAdvancedOptions: () -> Void
+    var onShowLicensePermissions: () -> Void
+    var onExport: () -> Void
+
+    @State private var dummyPresented = true
+
+    var body: some View {
+        PDFEditorSheet(
+            exportViewModel: exportViewModel,
+            presetStore: presetStore,
+            selectedNotes: selectedNotes,
+            isPresented: $dummyPresented,
+            onExport: onExport,
+            isEmbeddedWorkspace: true,
+            destinationLabel: destinationLabel,
+            onChooseNotes: onChooseNotes,
+            onChooseDestination: onChooseDestination,
+            onShowAdvancedOptions: onShowAdvancedOptions,
+            onShowLicensePermissions: onShowLicensePermissions
+        )
+    }
+}
+
 struct PDFEditorSheet: View {
     @ObservedObject var exportViewModel: ExportViewModel
     @ObservedObject var presetStore: PDFPresetStore
     let selectedNotes: [NotesNote]
     @Binding var isPresented: Bool
     var onExport: () -> Void
+    var isEmbeddedWorkspace: Bool = false
+    var destinationLabel: String? = nil
+    var onChooseNotes: (() -> Void)? = nil
+    var onChooseDestination: (() -> Void)? = nil
+    var onShowAdvancedOptions: (() -> Void)? = nil
+    var onShowLicensePermissions: (() -> Void)? = nil
 
     enum InspectorTab: String, CaseIterable, Identifiable {
         case preset = "Preset"
@@ -101,20 +138,59 @@ struct PDFEditorSheet: View {
 
     private var headerBar: some View {
         HStack(spacing: 12) {
-            Text("Anteprima e personalizzazione PDF")
-                .font(.headline)
+            if isEmbeddedWorkspace, let onChooseNotes {
+                Button(action: onChooseNotes) {
+                    Label(
+                        selectedNotes.count == 1 ? "1 nota" : "\(selectedNotes.count) note",
+                        systemImage: "checklist"
+                    )
+                }
+                .controlSize(.small)
+            }
+
+            if selectedNotes.count > 1 {
+                HStack(spacing: 4) {
+                    Button {
+                        activeNoteIndex = max(0, activeNoteIndex - 1)
+                    } label: {
+                        Image(systemName: "chevron.left")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(activeNoteIndex == 0)
+
+                    Text("\(activeNoteIndex + 1)/\(selectedNotes.count)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundColor(.secondary)
+                        .frame(minWidth: 34)
+
+                    Button {
+                        activeNoteIndex = min(selectedNotes.count - 1, activeNoteIndex + 1)
+                    } label: {
+                        Image(systemName: "chevron.right")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(activeNoteIndex >= selectedNotes.count - 1)
+                }
+            }
+
+            if let note = activeNote, !note.title.isEmpty {
+                Text(note.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
 
             if presetStore.isDirty {
                 Text("Modificato")
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 8)
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 7)
                     .padding(.vertical, 2)
                     .background(SwiftUI.Color.orange.opacity(0.18))
                     .foregroundColor(.orange)
                     .clipShape(Capsule())
             }
 
-            Spacer()
+            Spacer(minLength: 12)
 
             Picker("", selection: $previewMode) {
                 ForEach(PreviewMode.allCases) { mode in
@@ -123,36 +199,23 @@ struct PDFEditorSheet: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(maxWidth: 190)
+            .frame(width: 196)
 
-            if selectedNotes.count > 1 {
-                HStack(spacing: 6) {
-                    Button {
-                        activeNoteIndex = max(0, activeNoteIndex - 1)
-                    } label: {
-                        Image(systemName: "chevron.left")
+            if isEmbeddedWorkspace {
+                Menu {
+                    if let onShowAdvancedOptions {
+                        Button("Opzioni avanzate…", action: onShowAdvancedOptions)
                     }
-                    .disabled(activeNoteIndex == 0)
-
-                    Text("\(activeNoteIndex + 1) / \(selectedNotes.count)")
-                        .font(.caption.monospacedDigit())
-                        .frame(minWidth: 48)
-
-                    Button {
-                        activeNoteIndex = min(selectedNotes.count - 1, activeNoteIndex + 1)
-                    } label: {
-                        Image(systemName: "chevron.right")
+                    if let onShowLicensePermissions {
+                        Divider()
+                        Button("Permessi e licenza…", action: onShowLicensePermissions)
                     }
-                    .disabled(activeNoteIndex >= selectedNotes.count - 1)
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 14, weight: .medium))
                 }
-            }
-
-            if let note = activeNote, !note.title.isEmpty {
-                Text(note.title)
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: 240, alignment: .trailing)
+                .menuStyle(.borderlessButton)
+                .frame(width: 24)
             }
         }
         .padding(.horizontal, 16)
@@ -161,22 +224,35 @@ struct PDFEditorSheet: View {
 
     private var footerBar: some View {
         HStack(spacing: 12) {
-            Button("Chiudi") {
-                isPresented = false
+            if isEmbeddedWorkspace, let onChooseDestination {
+                Button(action: onChooseDestination) {
+                    Label(
+                        destinationLabel ?? "Scegli cartella di destinazione…",
+                        systemImage: destinationLabel == nil ? "folder.badge.plus" : "folder"
+                    )
+                }
+                .controlSize(.regular)
+            } else {
+                Button("Chiudi") {
+                    isPresented = false
+                }
+                .keyboardShortcut(.cancelAction)
             }
-            .keyboardShortcut(.cancelAction)
 
             Spacer()
 
             Button {
                 schedulePreviewRender(debounced: false)
             } label: {
-                Label("Aggiorna anteprima", systemImage: "arrow.clockwise")
+                Image(systemName: "arrow.clockwise")
             }
+            .help("Aggiorna anteprima")
             .disabled(activeNote == nil)
 
             Button {
-                isPresented = false
+                if !isEmbeddedWorkspace {
+                    isPresented = false
+                }
                 onExport()
             } label: {
                 Label(
@@ -186,7 +262,7 @@ struct PDFEditorSheet: View {
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
-            .disabled(selectedNotes.isEmpty)
+            .disabled(selectedNotes.isEmpty || (isEmbeddedWorkspace && destinationLabel == nil))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -1100,8 +1176,15 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
         return """
         html, body {
             background: #e5e7eb !important;
-            padding: 18px !important;
+            padding: 16px 0 !important;
             margin: 0 !important;
+            overflow-x: hidden !important;
+        }
+        #ane-zoom-wrapper {
+            display: flex;
+            justify-content: center;
+            width: 100%;
+            box-sizing: border-box;
         }
         main.ane-content {
             background-color: #ffffff;
@@ -1115,11 +1198,13 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
             box-shadow: 0 2px 12px rgba(0,0,0,0.14);
             border-radius: 2px;
             width: \(widthPt)pt;
+            min-width: \(widthPt)pt;
             max-width: \(widthPt)pt;
             min-height: \(heightPt)pt;
             margin: 0 auto;
             padding: \(margins.cssValue);
             box-sizing: border-box;
+            flex-shrink: 0;
         }
         """
     }
@@ -1136,9 +1221,28 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
         </style>
         </head>
         <body>
+        <div id="ane-zoom-wrapper">
         <main class="ane-content" id="ane-content">
         \(bodyHTML)
         </main>
+        </div>
+        <script>
+        (function() {
+            function fitSheet() {
+                var sheet = document.getElementById('ane-content');
+                if (!sheet) return;
+                sheet.style.zoom = '1';
+                var available = Math.max(200, document.documentElement.clientWidth - 28);
+                var natural = sheet.offsetWidth || 794;
+                var scale = Math.min(1, available / natural);
+                sheet.style.zoom = String(scale);
+            }
+            window.addEventListener('resize', fitSheet);
+            window.addEventListener('load', fitSheet);
+            new MutationObserver(fitSheet).observe(document.getElementById('ane-preset-css'), { childList: true, characterData: true, subtree: true });
+            fitSheet();
+        })();
+        </script>
         </body>
         </html>
         """
