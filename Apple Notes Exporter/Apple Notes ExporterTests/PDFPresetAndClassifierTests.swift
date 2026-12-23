@@ -197,6 +197,30 @@ final class PDFPresetAndClassifierTests: XCTestCase {
         XCTAssertNotEqual(before, rule.structuralSignature)
     }
 
+    func test_normalizeBlocksMergesMonostyleAndWrapsLooseTextInParagraphs() {
+        let raw = "<h1>Titolo</h1><br>Prima riga normale<br>>> Esempio speciale<br><pre class=\"ane-monostyle\">let a = 1</pre><br><pre class=\"ane-monostyle\">let b = 2</pre><br>Chiusura"
+        let prefixRule = ComponentRule(
+            name: "Esempio",
+            priority: 1,
+            conditions: [.textPrefix(value: ">>", caseSensitive: true)],
+            style: .empty
+        )
+        let tagged = PDFComponentClassifier.classifyHTML(raw, rules: [prefixRule])
+
+        // Loose lines are wrapped into <p>...</p> and matched by prefix rules.
+        XCTAssertTrue(tagged.contains("<p>Prima riga normale</p>"))
+        XCTAssertTrue(tagged.contains("<p class=\"\(prefixRule.cssClassName)\">>> Esempio speciale</p>"))
+        XCTAssertTrue(tagged.contains("<p>Chiusura</p>"))
+
+        // Consecutive <pre class="ane-monostyle"> blocks separated by <br> merge into one.
+        let preOccurrences = tagged.components(separatedBy: "<pre").count - 1
+        XCTAssertEqual(preOccurrences, 1)
+        XCTAssertTrue(tagged.contains("let a = 1\nlet b = 2"))
+
+        // Stray <br> directly after </h1> is removed so spaceAfterPt: 0 really means 0.
+        XCTAssertFalse(tagged.contains("</h1><br>"))
+    }
+
     private func makeSyntheticPDF(pageCount: Int) throws -> Data {
         let data = NSMutableData()
         var mediaBox = CGRect(x: 0, y: 0, width: 400, height: 300)

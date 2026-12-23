@@ -2054,44 +2054,76 @@ class ExportViewModel: ObservableObject {
         let hasStandalonePDFMarkers = standalonePDF
             && HTMLAttachmentProcessor.containsAttachmentMarkers(in: linkRewrittenBody)
         if !note.attachments.isEmpty || hasStandalonePDFMarkers {
-            if let parserHandle = ane_open(databasePath) {
+            let verifiedPDFData = standalonePDF ? flatPDFVerifiedDataByID : [:]
+            let previewPDFData = standalonePDF ? flatPDFPreviewDataByID : [:]
+            let invalidPDFIDs = standalonePDF ? flatPDFInvalidPDFIDs : []
+            let pdfAttachmentMode = configurations.pdf.attachmentMode
+            let exportDirPath = exportDirectory?.path
+            let embedImages = htmlConfig.embedImagesInline
+            let linkEmbeddedImages = htmlConfig.linkEmbeddedImages
+            let noteAttachments = note.attachments
+
+            let processWithDB: (OpaquePointer?) -> (
+                html: String,
+                incompleteIDs: Set<String>,
+                insertions: [PDFHTMLAttachmentInsertion],
+                diagnostics: [String],
+                notices: [String]
+            )? = { database in
+                guard let database else { return nil }
+                let processor = HTMLAttachmentProcessor(database: database)
+                let output = processor.processHTML(
+                    html: linkRewrittenBody,
+                    attachments: noteAttachments,
+                    attachmentPaths: attachmentPaths,
+                    exportDirectory: exportDirPath,
+                    embedImages: embedImages,
+                    linkEmbeddedImages: linkEmbeddedImages,
+                    standalonePDF: standalonePDF,
+                    verifiedPDFDataByID: verifiedPDFData,
+                    pdfPreviewDataByID: previewPDFData,
+                    invalidPDFIDs: invalidPDFIDs,
+                    pdfAttachmentMode: pdfAttachmentMode
+                )
+                return (
+                    html: output,
+                    incompleteIDs: processor.incompleteAttachmentIDs,
+                    insertions: processor.embeddedPDFInsertions,
+                    diagnostics: processor.diagnostics,
+                    notices: processor.notices
+                )
+            }
+
+            let processResult: (
+                html: String,
+                incompleteIDs: Set<String>,
+                insertions: [PDFHTMLAttachmentInsertion],
+                diagnostics: [String],
+                notices: [String]
+            )?
+
+            if let dbRepo = repository as? DatabaseNotesRepository {
+                // Reuse the repository's cached NoteStore snapshot off @MainActor.
+                processResult = await dbRepo.withSQLiteHandle(processWithDB)
+            } else if let parserHandle = ane_open(databasePath) {
                 defer { ane_close(parserHandle) }
-                if let rawHandle = ane_get_sqlite_handle(parserHandle) {
-                    let database = OpaquePointer(rawHandle)
-                    let processor = HTMLAttachmentProcessor(database: database)
-                    processedHTML = processor.processHTML(
-                        html: linkRewrittenBody,
-                        attachments: note.attachments,
-                        attachmentPaths: attachmentPaths,
-                        exportDirectory: exportDirectory?.path,
-                        embedImages: htmlConfig.embedImagesInline,
-                        linkEmbeddedImages: htmlConfig.linkEmbeddedImages,
-                        standalonePDF: standalonePDF,
-                        verifiedPDFDataByID: standalonePDF ? flatPDFVerifiedDataByID : [:],
-                        pdfPreviewDataByID: standalonePDF ? flatPDFPreviewDataByID : [:],
-                        invalidPDFIDs: standalonePDF ? flatPDFInvalidPDFIDs : [],
-                        pdfAttachmentMode: configurations.pdf.attachmentMode
-                    )
-                    if standalonePDF {
-                        flatPDFIncompleteAttachmentIDs.formUnion(processor.incompleteAttachmentIDs)
-                        flatPDFInsertions.append(contentsOf: processor.embeddedPDFInsertions)
-                        for diagnostic in processor.diagnostics {
-                            log("⚠︎ \(diagnostic)")
-                        }
-                        for notice in processor.notices {
-                            log("ℹ︎ \(notice)")
-                        }
+                let rawHandle = ane_get_sqlite_handle(parserHandle)
+                processResult = processWithDB(rawHandle.map { OpaquePointer($0) })
+            } else {
+                processResult = nil
+            }
+
+            if let processResult {
+                processedHTML = processResult.html
+                if standalonePDF {
+                    flatPDFIncompleteAttachmentIDs.formUnion(processResult.incompleteIDs)
+                    flatPDFInsertions.append(contentsOf: processResult.insertions)
+                    for diagnostic in processResult.diagnostics {
+                        log("⚠︎ \(diagnostic)")
                     }
-                } else if standalonePDF {
-                    processedHTML = replaceUnavailablePDFAttachmentMarkers(
-                        in: linkRewrittenBody,
-                        attachments: note.attachments,
-                        reason: "The Notes database attachment handle was unavailable",
-                        verifiedPDFDataByID: flatPDFVerifiedDataByID,
-                        pdfPreviewDataByID: flatPDFPreviewDataByID,
-                        invalidPDFIDs: flatPDFInvalidPDFIDs,
-                        pdfAttachmentMode: configurations.pdf.attachmentMode
-                    )
+                    for notice in processResult.notices {
+                        log("ℹ︎ \(notice)")
+                    }
                 }
             } else if standalonePDF {
                 processedHTML = replaceUnavailablePDFAttachmentMarkers(

@@ -15,25 +15,25 @@ enum PDFComponentClassifier {
     /// Tags top-level semantic blocks in an HTML fragment with matching `ane-comp-<id>` classes.
     /// Does not alter user text or attachment markers.
     static func classifyHTML(_ html: String, rules: [ComponentRule]) -> String {
-        let cleanedHTML = stripComponentClasses(from: html)
+        let normalizedHTML = normalizeBlocksForPDF(in: stripComponentClasses(from: html))
         let activeRules = rules
             .filter { $0.enabled }
             .sorted { $0.priority < $1.priority }
 
-        guard !activeRules.isEmpty, !cleanedHTML.isEmpty else {
-            return cleanedHTML
+        guard !activeRules.isEmpty, !normalizedHTML.isEmpty else {
+            return normalizedHTML
         }
 
         let pattern = #"<(h1|h2|h3|p|pre|blockquote|li|div)(\b[^>]*)>([\s\S]*?)</\1>"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return cleanedHTML
+            return normalizedHTML
         }
 
-        let nsHTML = cleanedHTML as NSString
-        let matches = regex.matches(in: cleanedHTML, options: [], range: NSRange(location: 0, length: nsHTML.length))
-        guard !matches.isEmpty else { return cleanedHTML }
+        let nsHTML = normalizedHTML as NSString
+        let matches = regex.matches(in: normalizedHTML, options: [], range: NSRange(location: 0, length: nsHTML.length))
+        guard !matches.isEmpty else { return normalizedHTML }
 
-        var result = cleanedHTML
+        var result = normalizedHTML
         for match in matches.reversed() {
             let tag = nsHTML.substring(with: match.range(at: 1)).lowercased()
             let attributes = nsHTML.substring(with: match.range(at: 2))
@@ -59,6 +59,100 @@ enum PDFComponentClassifier {
             }
         }
         return result
+    }
+
+    /// Normalizes Apple Notes HTML for PDF layout & rule matching:
+    /// 1. Merges consecutive `<pre class="ane-monostyle">` blocks separated only by `<br>`
+    ///    into one unified `<pre>` block so margins & line-height apply to the block as a whole.
+    /// 2. Merges consecutive `<blockquote class="ane-blockquote">` blocks separated only by `<br>`.
+    /// 3. Wraps loose top-level body text separated by `<br>` into real `<p>...</p>` paragraphs
+    ///    so global paragraph spacing and component rules (prefix, contains, highlight, regex) match.
+    static func normalizeBlocksForPDF(in html: String) -> String {
+        guard !html.isEmpty else { return html }
+        var normalized = html
+
+        // 1. Merge consecutive monostyle <pre> lines separated by <br>
+        let monoMergePattern = #"(<pre\b[^>]*class="[^"]*ane-monostyle[^"]*"[^>]*>[\s\S]*?)</pre>\s*<br\s*/?>\s*<pre\b[^>]*class="[^"]*ane-monostyle[^"]*"[^>]*>([\s\S]*?</pre>)"#
+        if let monoRegex = try? NSRegularExpression(pattern: monoMergePattern, options: [.caseInsensitive]) {
+            var previous: String
+            repeat {
+                previous = normalized
+                normalized = monoRegex.stringByReplacingMatches(
+                    in: normalized,
+                    options: [],
+                    range: NSRange(location: 0, length: (normalized as NSString).length),
+                    withTemplate: "$1\n$2"
+                )
+            } while normalized != previous
+        }
+
+        // 2. Merge consecutive <blockquote> lines separated by <br>
+        let quoteMergePattern = #"(<blockquote\b[^>]*class="[^"]*ane-blockquote[^"]*"[^>]*>[\s\S]*?)</blockquote>\s*<br\s*/?>\s*<blockquote\b[^>]*class="[^"]*ane-blockquote[^"]*"[^>]*>([\s\S]*?</blockquote>)"#
+        if let quoteRegex = try? NSRegularExpression(pattern: quoteMergePattern, options: [.caseInsensitive]) {
+            var previous: String
+            repeat {
+                previous = normalized
+                normalized = quoteRegex.stringByReplacingMatches(
+                    in: normalized,
+                    options: [],
+                    range: NSRange(location: 0, length: (normalized as NSString).length),
+                    withTemplate: "$1<br>$2"
+                )
+            } while normalized != previous
+        }
+
+        // 3. Remove stray <br> directly after closing block tags (so spaceAfterPt: 0 really means 0!)
+        normalized = normalized.replacingOccurrences(
+            of: #"(</(?:h1|h2|h3|pre|blockquote|ul|ol|table|figure)>)\s*<br\s*/?>"#,
+            with: "$1",
+            options: [.regularExpression, .caseInsensitive]
+        )
+
+        // 4. Wrap loose top-level text segments (outside block tags) separated by <br> into <p>...</p>.
+        return wrapLooseParagraphs(in: normalized)
+    }
+
+    private static func wrapLooseParagraphs(in html: String) -> String {
+        let blockPattern = #"<(h1|h2|h3|p|pre|blockquote|ul|ol|div|table|figure)\b[^>]*>[\s\S]*?</\1>"#
+        guard let blockRegex = try? NSRegularExpression(pattern: blockPattern, options: [.caseInsensitive]) else {
+            return html
+        }
+
+        let nsHTML = html as NSString
+        let matches = blockRegex.matches(in: html, options: [], range: NSRange(location: 0, length: nsHTML.length))
+
+        var output = ""
+        var cursor = 0
+
+        func emitLoose(_ segment: String) {
+            let normalizedBreaks = segment.replacingOccurrences(
+                of: #"<br\s*/?>"#,
+                with: "\u{001F}",
+                options: [.regularExpression, .caseInsensitive]
+            )
+            for raw in normalizedBreaks.components(separatedBy: "\u{001F}") {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    output += "<p>\(trimmed)</p>"
+                }
+            }
+        }
+
+        for match in matches {
+            if match.range.location > cursor {
+                let loose = nsHTML.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+                emitLoose(loose)
+            }
+            output += nsHTML.substring(with: match.range)
+            cursor = match.range.location + match.range.length
+        }
+
+        if cursor < nsHTML.length {
+            let trailing = nsHTML.substring(with: NSRange(location: cursor, length: nsHTML.length - cursor))
+            emitLoose(trailing)
+        }
+
+        return output
     }
 
     /// Removes any previously applied `ane-comp-<uuid>` classes so re-classification is idempotent.

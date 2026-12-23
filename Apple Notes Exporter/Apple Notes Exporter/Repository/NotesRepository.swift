@@ -133,6 +133,21 @@ class DatabaseNotesRepository: NotesRepository, @unchecked Sendable {
 
     // MARK: - Internal C Handle Helpers
 
+    /// Runs `body` on `dbQueue` with the shared cached SQLite snapshot handle,
+    /// avoiding repeated full-file copies of `NoteStore.sqlite` and keeping work off `@MainActor`.
+    func withSQLiteHandle<T>(_ body: @escaping (OpaquePointer?) -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            dbQueue.async {
+                guard let parserHandle = self.openDB(),
+                      let rawHandle = ane_get_sqlite_handle(parserHandle) else {
+                    continuation.resume(returning: body(nil))
+                    return
+                }
+                continuation.resume(returning: body(OpaquePointer(rawHandle)))
+            }
+        }
+    }
+
     /// Shared snapshot handle. Copied from the live NoteStore (WAL-aware) on
     /// first use so concurrent fetches do not each copy a tens-of-MB file.
     private func openDB() -> OpaquePointer? {
