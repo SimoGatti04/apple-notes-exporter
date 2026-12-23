@@ -79,6 +79,7 @@ struct PDFEditorSheet: View {
     @State private var activeNoteIndex: Int = 0
     @State private var previewDocument: PDFDocument?
     @State private var liveBodyHTML: String = ""
+    @State private var loadedLiveNoteID: String?
     @State private var liveCSS: String = ""
     @State private var rawHTMLByNoteID: [String: String] = [:]
     @State private var lastClassifiedNoteID: String?
@@ -116,7 +117,6 @@ struct PDFEditorSheet: View {
             if selectedRuleID == nil {
                 selectedRuleID = presetStore.workingPreset.rules.first?.id
             }
-            schedulePreviewRender()
         }
         .onDisappear {
             previewTask?.cancel()
@@ -125,30 +125,23 @@ struct PDFEditorSheet: View {
             exportViewModel.previewSessionCache = nil
             exportViewModel.skipPDFFileEmbeddingForPreview = false
         }
+        .task(id: "\(isSuspended)|\(previewMode.rawValue)|\(activeNote?.id ?? "none")") {
+            guard !isSuspended else {
+                previewTask?.cancel()
+                previewTask = nil
+                return
+            }
+            schedulePreviewRender()
+        }
         .onChange(of: presetStore.workingPreset) { _ in
-            schedulePreviewRender()
-        }
-        .onChange(of: activeNoteIndex) { _ in
-            schedulePreviewRender()
-        }
-        .onChange(of: activeNote?.id) { _ in
             schedulePreviewRender()
         }
         .onChange(of: selectedNotes.map(\.id)) { _ in
             if activeNoteIndex >= selectedNotes.count {
                 activeNoteIndex = max(0, selectedNotes.count - 1)
             }
-            schedulePreviewRender()
-        }
-        .onChange(of: previewMode) { _ in
-            schedulePreviewRender()
-        }
-        .onChange(of: isSuspended) { suspended in
-            if !suspended {
+            if !isSuspended {
                 schedulePreviewRender()
-            } else {
-                previewTask?.cancel()
-                previewTask = nil
             }
         }
         .sheet(isPresented: $showSavePresetPrompt) {
@@ -295,7 +288,7 @@ struct PDFEditorSheet: View {
     private var previewPane: some View {
         ZStack(alignment: .topTrailing) {
             if previewMode == .live {
-                if !liveBodyHTML.isEmpty {
+                if loadedLiveNoteID != nil {
                     LiveHTMLPreviewRepresentable(
                         bodyHTML: liveBodyHTML,
                         css: liveCSS,
@@ -305,6 +298,8 @@ struct PDFEditorSheet: View {
                     )
                 } else if let error = previewError {
                     previewErrorView(error)
+                } else if isSuspended {
+                    loadingView("In attesa della selezione note…")
                 } else {
                     loadingView("Caricamento anteprima rapida…")
                 }
@@ -318,7 +313,7 @@ struct PDFEditorSheet: View {
                 }
             }
 
-            if isRenderingPreview && (previewMode == .paginatedPDF ? previewDocument != nil : !liveBodyHTML.isEmpty) {
+            if isRenderingPreview && (previewMode == .paginatedPDF ? previewDocument != nil : loadedLiveNoteID != nil) {
                 HStack(spacing: 6) {
                     ProgressView()
                         .controlSize(.small)
@@ -1023,6 +1018,7 @@ struct PDFEditorSheet: View {
             if let cachedRaw = rawHTMLByNoteID[note.id] {
                 if !rulesChanged {
                     liveCSS = PDFComponentClassifier.generateCSS(for: preset) + "\n" + ExportViewModel.pdfAttachmentCardCSS
+                    loadedLiveNoteID = note.id
                     isRenderingPreview = false
                     return
                 }
@@ -1040,6 +1036,7 @@ struct PDFEditorSheet: View {
                     await MainActor.run {
                         guard self.previewGeneration == currentGeneration else { return }
                         self.liveBodyHTML = body
+                        self.loadedLiveNoteID = note.id
                         self.liveCSS = css
                         self.lastClassifiedNoteID = note.id
                         self.lastClassifiedSignatures = currentSignatures
@@ -1067,12 +1064,18 @@ struct PDFEditorSheet: View {
                         guard self.previewGeneration == currentGeneration else { return }
                         self.rawHTMLByNoteID[note.id] = raw
                         self.liveBodyHTML = classified
+                        self.loadedLiveNoteID = note.id
                         self.liveCSS = css
                         self.lastClassifiedNoteID = note.id
                         self.lastClassifiedSignatures = currentSignatures
                         self.isRenderingPreview = false
                     }
-                } catch is CancellationError {
+                    } catch is CancellationError {
+                    await MainActor.run {
+                        if self.previewGeneration == currentGeneration {
+                            self.isRenderingPreview = false
+                        }
+                    }
                     return
                 } catch {
                     await MainActor.run {
