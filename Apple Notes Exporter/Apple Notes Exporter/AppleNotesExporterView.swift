@@ -408,58 +408,39 @@ struct AppleNotesExporterView: View {
         .padding(.top, 2)
     }
 
-    private var pdfChoiceSections: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Aspetto")
+    private var presetSelectorSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Preset PDF")
                     .font(.headline)
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                    LargeSelectionButton(
-                        title: "Originale",
-                        subtitle: "Come in Note",
-                        systemImage: "doc.text",
-                        isSelected: exportViewModel.configurations.pdf.styleProfile == .faithful
-                    ) {
-                        exportViewModel.configurations.pdf.styleProfile = .faithful
-                    }
-                    .accessibilityIdentifier("pdfStyleFaithful")
-
-                    LargeSelectionButton(
-                        title: "Per studiare",
-                        subtitle: "Più leggibile",
-                        systemImage: "book",
-                        isSelected: exportViewModel.configurations.pdf.styleProfile == .study
-                    ) {
-                        exportViewModel.configurations.pdf.styleProfile = .study
-                    }
-                    .accessibilityIdentifier("pdfStyleStudy")
+                Spacer()
+                if presetStore.isDirty {
+                    Text("Modificato")
+                        .font(.caption2.weight(.medium))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(SwiftUI.Color.orange.opacity(0.18))
+                        .foregroundColor(.orange)
+                        .clipShape(Capsule())
                 }
             }
 
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Allegati")
-                    .font(.headline)
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                    LargeSelectionButton(
-                        title: "Con anteprima",
-                        subtitle: nil,
-                        systemImage: "photo",
-                        isSelected: exportViewModel.configurations.pdf.attachmentMode == .previewAndEmbed
-                    ) {
-                        exportViewModel.configurations.pdf.attachmentMode = .previewAndEmbed
+            HStack(spacing: 12) {
+                Picker("Preset PDF", selection: Binding(
+                    get: { presetStore.selectedPresetID },
+                    set: { presetStore.applyPreset(id: $0) }
+                )) {
+                    ForEach(presetStore.presets) { preset in
+                        Text(preset.name).tag(preset.id)
                     }
-                    .accessibilityIdentifier("pdfAttachmentPreview")
-
-                    LargeSelectionButton(
-                        title: "Solo file",
-                        subtitle: nil,
-                        systemImage: "paperclip",
-                        isSelected: exportViewModel.configurations.pdf.attachmentMode == .embedOnly
-                    ) {
-                        exportViewModel.configurations.pdf.attachmentMode = .embedOnly
-                    }
-                    .accessibilityIdentifier("pdfAttachmentOnly")
                 }
+                .labelsHidden()
+                .frame(maxWidth: 260)
+
+                Text("\(presetStore.workingPreset.global.pageSize.rawValue) · \(presetStore.workingPreset.global.fontFamily.rawValue) \(formatCSSNumber(presetStore.workingPreset.global.fontSizePt))pt · \(presetStore.workingPreset.rules.filter(\.enabled).count) regole")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
             }
         }
     }
@@ -662,10 +643,7 @@ struct AppleNotesExporterView: View {
 
                 Divider()
 
-                formatSection
-                if selectedFormat == .pdf {
-                    pdfChoiceSections
-                }
+                presetSelectorSection
 
                 destinationCard
 
@@ -683,15 +661,15 @@ struct AppleNotesExporterView: View {
                     Button {
                         showPDFPreview = true
                     } label: {
-                        Label("Anteprima", systemImage: "eye")
+                        Label("Apri anteprima e personalizza", systemImage: "eye")
                             .frame(maxWidth: .infinity)
                             .frame(height: 48)
+                            .font(.headline)
                     }
-                    .buttonStyle(.bordered)
-                    .keyboardShortcut("p", modifiers: [.command, .shift])
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
                     .disabled(
-                        selectedFormat != .pdf
-                            || notesViewModel.selectedCount == 0
+                        notesViewModel.selectedCount == 0
                             || notesViewModel.loadingState.isLoading
                     )
                     .accessibilityIdentifier("previewButton")
@@ -703,10 +681,8 @@ struct AppleNotesExporterView: View {
                         )
                         .frame(maxWidth: .infinity)
                         .frame(height: 48)
-                        .font(.headline)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.bordered)
                     .disabled(
                         notesViewModel.selectedCount == 0
                             || outputPath.isEmpty
