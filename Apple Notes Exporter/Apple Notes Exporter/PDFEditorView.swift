@@ -31,6 +31,8 @@ struct PDFEditorSheet: View {
     @State private var previewDocument: PDFDocument?
     @State private var previewError: String?
     @State private var isRenderingPreview: Bool = false
+    @State private var previewTask: Task<Void, Never>?
+    @State private var previewGeneration: Int = 0
     @State private var newPresetName: String = ""
     @State private var showSavePresetPrompt: Bool = false
     @State private var selectedRuleID: UUID?
@@ -59,13 +61,17 @@ struct PDFEditorSheet: View {
             if selectedRuleID == nil {
                 selectedRuleID = presetStore.workingPreset.rules.first?.id
             }
-            schedulePreviewRender()
+            schedulePreviewRender(debounced: false)
+        }
+        .onDisappear {
+            previewTask?.cancel()
+            previewTask = nil
         }
         .onChange(of: presetStore.workingPreset) { _ in
-            schedulePreviewRender()
+            schedulePreviewRender(debounced: true)
         }
         .onChange(of: activeNoteIndex) { _ in
-            schedulePreviewRender()
+            schedulePreviewRender(debounced: false)
         }
         .sheet(isPresented: $showSavePresetPrompt) {
             saveNewPresetDialog
@@ -135,11 +141,11 @@ struct PDFEditorSheet: View {
             Spacer()
 
             Button {
-                schedulePreviewRender()
+                schedulePreviewRender(debounced: false)
             } label: {
                 Label("Aggiorna anteprima", systemImage: "arrow.clockwise")
             }
-            .disabled(isRenderingPreview)
+            .disabled(activeNote == nil)
 
             Button {
                 isPresented = false
@@ -161,7 +167,7 @@ struct PDFEditorSheet: View {
     // MARK: - Preview Pane
 
     private var previewPane: some View {
-        ZStack {
+        ZStack(alignment: .topTrailing) {
             if let document = previewDocument {
                 PDFKitPreviewRepresentable(document: document)
             } else if let error = previewError {
@@ -175,6 +181,7 @@ struct PDFEditorSheet: View {
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 24)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VStack(spacing: 8) {
                     ProgressView()
@@ -182,6 +189,21 @@ struct PDFEditorSheet: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            if isRenderingPreview && previewDocument != nil {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Aggiornamento…")
+                        .font(.caption2.weight(.medium))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.regularMaterial)
+                .cornerRadius(8)
+                .padding(12)
             }
         }
         .background(SwiftUI.Color(nsColor: .windowBackgroundColor))
@@ -779,17 +801,22 @@ struct PDFEditorSheet: View {
         }
     }
 
-    private func schedulePreviewRender() {
+    private func schedulePreviewRender(debounced: Bool) {
+        previewTask?.cancel()
+        previewTask = nil
+
         guard let note = activeNote else {
             previewDocument = nil
+            isRenderingPreview = false
             return
         }
-        isRenderingPreview = true
-        previewError = nil
 
+        previewGeneration += 1
+        let currentGeneration = previewGeneration
         let preset = presetStore.workingPreset
-        exportViewModel.activePDFPreset = preset
+
         // Sync global settings back into the active PDF configuration used by the renderer.
+        exportViewModel.activePDFPreset = preset
         exportViewModel.configurations.pdf.pageSize = preset.global.pageSize
         exportViewModel.configurations.pdf.htmlConfiguration.fontFamily = preset.global.fontFamily
         exportViewModel.configurations.pdf.htmlConfiguration.fontSizePoints = preset.global.fontSizePt
@@ -797,22 +824,40 @@ struct PDFEditorSheet: View {
         exportViewModel.configurations.pdf.htmlConfiguration.marginUnit = .pt
         exportViewModel.configurations.pdf.attachmentMode = (preset.attachments.mode == .embedOnly) ? .embedOnly : .previewAndEmbed
 
-        Task {
+        isRenderingPreview = true
+        previewError = nil
+
+        previewTask = Task {
+            if debounced {
+                do {
+                    try await Task.sleep(nanoseconds: 350_000_000)
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled else { return }
+
             do {
                 let data = try await exportViewModel.generatePDFPreviewData(for: note)
+                guard !Task.isCancelled else { return }
                 guard let document = PDFDocument(data: data) else {
                     await MainActor.run {
+                        guard self.previewGeneration == currentGeneration else { return }
                         self.previewError = "Il PDF di anteprima non è valido."
                         self.isRenderingPreview = false
                     }
                     return
                 }
                 await MainActor.run {
+                    guard self.previewGeneration == currentGeneration else { return }
                     self.previewDocument = document
                     self.isRenderingPreview = false
                 }
+            } catch is CancellationError {
+                return
             } catch {
                 await MainActor.run {
+                    guard self.previewGeneration == currentGeneration else { return }
                     self.previewError = error.localizedDescription
                     self.isRenderingPreview = false
                 }
