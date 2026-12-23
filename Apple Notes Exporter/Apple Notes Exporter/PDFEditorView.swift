@@ -75,6 +75,9 @@ struct PDFEditorSheet: View {
     }
 
     @State private var previewMode: PreviewMode = .live
+    @State private var showThumbnails: Bool = true
+    @State private var currentPDFPage: Int = 1
+    @State private var totalPDFPages: Int = 0
     @State private var selectedTab: InspectorTab = .global
     @State private var activeNoteIndex: Int = 0
     @State private var previewDocument: PDFDocument?
@@ -207,6 +210,27 @@ struct PDFEditorSheet: View {
 
             Spacer(minLength: 12)
 
+            if previewMode == .paginatedPDF && totalPDFPages > 0 {
+                HStack(spacing: 6) {
+                    Button {
+                        showThumbnails.toggle()
+                    } label: {
+                        Image(systemName: "sidebar.left")
+                    }
+                    .buttonStyle(.borderless)
+                    .help(showThumbnails ? "Nascondi miniature" : "Mostra miniature")
+                    .foregroundColor(showThumbnails ? .accentColor : .secondary)
+
+                    Text("Pag. \(currentPDFPage) di \(totalPDFPages)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(SwiftUI.Color.secondary.opacity(0.12))
+                        .cornerRadius(4)
+                }
+            }
+
             Picker("", selection: $previewMode) {
                 ForEach(PreviewMode.allCases) { mode in
                     Text(mode.rawValue).tag(mode)
@@ -305,7 +329,12 @@ struct PDFEditorSheet: View {
                 }
             } else {
                 if let document = previewDocument {
-                    PDFKitPreviewRepresentable(document: document)
+                    PDFKitPreviewWithThumbnailsRepresentable(
+                        document: document,
+                        showThumbnails: showThumbnails,
+                        currentPage: $currentPDFPage,
+                        totalPages: $totalPDFPages
+                    )
                 } else if let error = previewError {
                     previewErrorView(error)
                 } else {
@@ -792,6 +821,27 @@ struct PDFEditorSheet: View {
                 }
             }
 
+            VStack(alignment: .leading, spacing: 8) {
+                attachmentModeDescription(
+                    mode: .embedOnly,
+                    title: "Solo file",
+                    detail: "Nella nota compare solo una riga compatta col nome file. Il PDF originale resta incorporato nel documento finale (nessuna pagina aggiunta)."
+                )
+                attachmentModeDescription(
+                    mode: .previewCardAndEmbed,
+                    title: "Scheda con anteprima",
+                    detail: "Nella nota compare una scheda con la miniatura della prima pagina del PDF. Il file originale resta incorporato (nessuna pagina aggiunta)."
+                )
+                attachmentModeDescription(
+                    mode: .inlinePages,
+                    title: "Pagine/slide inline (N-up)",
+                    detail: "Le pagine del PDF allegato vengono aggiunte in coda al documento, impaginate 1, 2, 4 o 6 per foglio. Opzionalmente mantiene anche il file originale incorporato."
+                )
+            }
+            .padding(10)
+            .background(SwiftUI.Color(nsColor: .controlBackgroundColor))
+            .cornerRadius(6)
+
             if presetStore.workingPreset.attachments.mode == .inlinePages {
                 Picker("Pagine/slide per foglio", selection: $presetStore.workingPreset.attachments.pagesPerSheet) {
                     ForEach(PDFPagesPerSheet.allCases) { option in
@@ -801,9 +851,34 @@ struct PDFEditorSheet: View {
                 Toggle("Mantieni anche il PDF originale incorporato", isOn: $presetStore.workingPreset.attachments.keepOriginalEmbedded)
             }
 
-            Text("La modalità N-up compone vettorialmente 1, 2, 4 o 6 pagine/slide del PDF allegato per foglio esportato.")
-                .font(.caption)
+            if previewMode == .live && presetStore.workingPreset.attachments.mode == .inlinePages {
+                Button {
+                    previewMode = .paginatedPDF
+                } label: {
+                    Label("Vedi pagine N-up in PDF paginato", systemImage: "doc.viewfinder")
+                        .frame(maxWidth: .infinity)
+                }
+                .controlSize(.small)
+            }
+        }
+    }
+
+    private func attachmentModeDescription(mode: PDFAttachmentDisplayMode, title: String, detail: String) -> some View {
+        let isActive = presetStore.workingPreset.attachments.mode == mode
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(isActive ? SwiftUI.Color.accentColor : SwiftUI.Color.secondary.opacity(0.35))
+                    .frame(width: 6, height: 6)
+                Text(title)
+                    .font(.caption.weight(isActive ? .semibold : .regular))
+                    .foregroundColor(isActive ? .primary : .secondary)
+            }
+            Text(detail)
+                .font(.caption2)
                 .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 12)
         }
     }
 
@@ -1097,7 +1172,9 @@ struct PDFEditorSheet: View {
         exportViewModel.configurations.pdf.htmlConfiguration.fontSizePoints = preset.global.fontSizePt
         exportViewModel.configurations.pdf.htmlConfiguration.marginSize = preset.global.margins.topPt
         exportViewModel.configurations.pdf.htmlConfiguration.marginUnit = .pt
-        exportViewModel.configurations.pdf.attachmentMode = (preset.attachments.mode == .embedOnly) ? .embedOnly : .previewAndEmbed
+        // Only show the compact first-page thumbnail card in previewCardAndEmbed mode;
+        // embedOnly and inlinePages both keep the inline marker compact without duplicating a thumbnail.
+        exportViewModel.configurations.pdf.attachmentMode = (preset.attachments.mode == .previewCardAndEmbed) ? .previewAndEmbed : .embedOnly
 
         // PAGINATED PDF PATH: Full WebKit print with clean preset CSS (no legacy !important conflicts)
         isRenderingPreview = true
@@ -1120,6 +1197,8 @@ struct PDFEditorSheet: View {
                 await MainActor.run {
                     guard self.previewGeneration == currentGeneration else { return }
                     self.previewDocument = document
+                    self.totalPDFPages = document.pageCount
+                    self.currentPDFPage = min(max(1, self.currentPDFPage), max(1, document.pageCount))
                     self.isRenderingPreview = false
                 }
             } catch is CancellationError {
@@ -1135,20 +1214,108 @@ struct PDFEditorSheet: View {
     }
 }
 
-private struct PDFKitPreviewRepresentable: NSViewRepresentable {
+private struct PDFKitPreviewWithThumbnailsRepresentable: NSViewRepresentable {
     let document: PDFDocument
+    let showThumbnails: Bool
+    @Binding var currentPage: Int
+    @Binding var totalPages: Int
 
-    func makeNSView(context: Context) -> PDFView {
-        let view = PDFView()
-        view.autoScales = true
-        view.displayMode = .singlePageContinuous
-        view.document = document
-        return view
+    final class Coordinator: NSObject {
+        weak var pdfView: PDFView?
+        var parent: PDFKitPreviewWithThumbnailsRepresentable
+        var pageObserver: NSObjectProtocol?
+
+        init(parent: PDFKitPreviewWithThumbnailsRepresentable) {
+            self.parent = parent
+        }
+
+        deinit {
+            if let pageObserver {
+                NotificationCenter.default.removeObserver(pageObserver)
+            }
+        }
+
+        func attachObserver(to pdfView: PDFView) {
+            self.pdfView = pdfView
+            if let pageObserver {
+                NotificationCenter.default.removeObserver(pageObserver)
+            }
+            pageObserver = NotificationCenter.default.addObserver(
+                forName: .PDFViewPageChanged,
+                object: pdfView,
+                queue: .main
+            ) { [weak self] _ in
+                self?.syncPageInfo()
+            }
+        }
+
+        func syncPageInfo() {
+            guard let pdfView, let doc = pdfView.document else { return }
+            let total = doc.pageCount
+            let idx = pdfView.currentPage.map { doc.index(for: $0) } ?? 0
+            let pageNumber = total > 0 ? (idx + 1) : 0
+            DispatchQueue.main.async {
+                if self.parent.totalPages != total {
+                    self.parent.totalPages = total
+                }
+                if self.parent.currentPage != pageNumber {
+                    self.parent.currentPage = pageNumber
+                }
+            }
+        }
     }
 
-    func updateNSView(_ nsView: PDFView, context: Context) {
-        if nsView.document !== document {
-            nsView.document = document
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeNSView(context: Context) -> NSSplitView {
+        let splitView = NSSplitView()
+        splitView.isVertical = true
+        splitView.dividerStyle = .thin
+        splitView.translatesAutoresizingMaskIntoConstraints = false
+
+        let thumbnailView = PDFThumbnailView()
+        thumbnailView.thumbnailSize = CGSize(width: 92, height: 120)
+        thumbnailView.backgroundColor = NSColor.controlBackgroundColor
+        thumbnailView.translatesAutoresizingMaskIntoConstraints = false
+        thumbnailView.widthAnchor.constraint(greaterThanOrEqualToConstant: 112).isActive = true
+        thumbnailView.widthAnchor.constraint(lessThanOrEqualToConstant: 148).isActive = true
+
+        let pdfView = PDFView()
+        pdfView.autoScales = true
+        pdfView.displayMode = .singlePageContinuous
+        pdfView.document = document
+        pdfView.translatesAutoresizingMaskIntoConstraints = false
+
+        thumbnailView.pdfView = pdfView
+
+        splitView.addArrangedSubview(thumbnailView)
+        splitView.addArrangedSubview(pdfView)
+        splitView.setHoldingPriority(.defaultHigh, forSubviewAt: 0)
+        splitView.setHoldingPriority(.defaultLow, forSubviewAt: 1)
+        thumbnailView.isHidden = !showThumbnails
+
+        context.coordinator.attachObserver(to: pdfView)
+        context.coordinator.syncPageInfo()
+        return splitView
+    }
+
+    func updateNSView(_ splitView: NSSplitView, context: Context) {
+        context.coordinator.parent = self
+        guard splitView.arrangedSubviews.count == 2,
+              let thumbnailView = splitView.arrangedSubviews[0] as? PDFThumbnailView,
+              let pdfView = splitView.arrangedSubviews[1] as? PDFView else {
+            return
+        }
+
+        if thumbnailView.isHidden == showThumbnails {
+            thumbnailView.isHidden = !showThumbnails
+            splitView.adjustSubviews()
+        }
+
+        if pdfView.document !== document {
+            pdfView.document = document
+            thumbnailView.pdfView = pdfView
+            context.coordinator.syncPageInfo()
         }
     }
 }

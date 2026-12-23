@@ -76,7 +76,9 @@ struct AppleNotesExporterView: View {
         }
 
         let selectedNotes = notesViewModel.selectedNotes
-        exportViewModel.activePDFPreset = presetStore.workingPreset
+        let activePreset = presetStore.workingPreset
+        exportViewModel.activePDFPreset = activePreset
+        exportViewModel.configurations.pdf.attachmentMode = (activePreset.attachments.mode == .previewCardAndEmbed) ? .previewAndEmbed : .embedOnly
 
         // Reset
         sharedState.update()
