@@ -36,6 +36,33 @@ struct PDFPageMargins: Codable, Equatable {
     }
 }
 
+enum PDFTextAlignment: String, Codable, CaseIterable, Identifiable, Equatable {
+    case left = "left"
+    case center = "center"
+    case right = "right"
+    case justify = "justify"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .left: return "Sinistra"
+        case .center: return "Centro"
+        case .right: return "Destra"
+        case .justify: return "Giustificato"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .left: return "text.alignleft"
+        case .center: return "text.aligncenter"
+        case .right: return "text.alignright"
+        case .justify: return "text.justify"
+        }
+    }
+}
+
 struct PDFGlobalStyle: Codable, Equatable {
     var pageSize: PDFConfiguration.PageSize
     var orientation: PDFPageOrientation
@@ -44,7 +71,48 @@ struct PDFGlobalStyle: Codable, Equatable {
     var fontSizePt: Double
     var lineHeight: Double
     var paragraphSpacingPt: Double
+    var textAlignment: PDFTextAlignment
     var textColorHex: String
+
+    enum CodingKeys: String, CodingKey {
+        case pageSize, orientation, margins, fontFamily, fontSizePt
+        case lineHeight, paragraphSpacingPt, textAlignment, textColorHex
+    }
+
+    init(
+        pageSize: PDFConfiguration.PageSize,
+        orientation: PDFPageOrientation,
+        margins: PDFPageMargins,
+        fontFamily: HTMLConfiguration.FontFamily,
+        fontSizePt: Double,
+        lineHeight: Double,
+        paragraphSpacingPt: Double,
+        textAlignment: PDFTextAlignment = .left,
+        textColorHex: String
+    ) {
+        self.pageSize = pageSize
+        self.orientation = orientation
+        self.margins = margins
+        self.fontFamily = fontFamily
+        self.fontSizePt = fontSizePt
+        self.lineHeight = lineHeight
+        self.paragraphSpacingPt = paragraphSpacingPt
+        self.textAlignment = textAlignment
+        self.textColorHex = textColorHex
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        pageSize = try c.decode(PDFConfiguration.PageSize.self, forKey: .pageSize)
+        orientation = try c.decode(PDFPageOrientation.self, forKey: .orientation)
+        margins = try c.decode(PDFPageMargins.self, forKey: .margins)
+        fontFamily = try c.decode(HTMLConfiguration.FontFamily.self, forKey: .fontFamily)
+        fontSizePt = try c.decode(Double.self, forKey: .fontSizePt)
+        lineHeight = try c.decode(Double.self, forKey: .lineHeight)
+        paragraphSpacingPt = try c.decode(Double.self, forKey: .paragraphSpacingPt)
+        textAlignment = try c.decodeIfPresent(PDFTextAlignment.self, forKey: .textAlignment) ?? .left
+        textColorHex = try c.decode(String.self, forKey: .textColorHex)
+    }
 
     static let `default` = PDFGlobalStyle(
         pageSize: .a4,
@@ -54,6 +122,7 @@ struct PDFGlobalStyle: Codable, Equatable {
         fontSizePt: 11.5,
         lineHeight: 1.45,
         paragraphSpacingPt: 8,
+        textAlignment: .left,
         textColorHex: "#1c1c1e"
     )
 }
@@ -229,6 +298,7 @@ struct ComponentStyleOverride: Codable, Equatable {
     var isBold: Bool?
     var isItalic: Bool?
     var isUnderline: Bool?
+    var textAlignment: PDFTextAlignment?
     var textColorHex: String?
     var backgroundColorHex: String?
     var borderLeftColorHex: String?

@@ -81,6 +81,7 @@ enum PDFComponentClassifier {
         .ane-content {
             max-width: 100%;
             overflow-wrap: anywhere;
+            text-align: \(g.textAlignment.rawValue);
         }
 
         .ane-content p {
@@ -278,6 +279,9 @@ enum PDFComponentClassifier {
         }
         if let isUnderline = style.isUnderline {
             decls.append("text-decoration: \(isUnderline ? "underline" : "none")")
+        }
+        if let alignment = style.textAlignment {
+            decls.append("text-align: \(alignment.rawValue)")
         }
         if let color = sanitizedColor(style.textColorHex) {
             decls.append("color: \(color)")

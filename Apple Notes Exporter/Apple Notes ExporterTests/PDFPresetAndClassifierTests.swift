@@ -73,9 +73,11 @@ final class PDFPresetAndClassifierTests: XCTestCase {
         XCTAssertTrue(tagged.contains("<p>Testo normale</p>"))
 
         var preset = PDFStylePreset.defaultOriginal
+        preset.global.textAlignment = .justify
         preset.rules.insert(customRule, at: 0)
         let css = PDFComponentClassifier.generateCSS(for: preset)
 
+        XCTAssertTrue(css.contains("text-align: justify"))
         XCTAssertTrue(css.contains(".\(customRule.cssClassName)"))
         XCTAssertTrue(css.contains("page-break-before: always"))
         XCTAssertTrue(css.contains("font-size: 10.5pt"))

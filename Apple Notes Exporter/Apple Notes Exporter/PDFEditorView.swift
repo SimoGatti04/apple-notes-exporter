@@ -358,6 +358,19 @@ struct PDFEditorSheet: View {
                     step: 1,
                     unit: "pt"
                 )
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Allineamento").font(.caption)
+                    Picker("", selection: $presetStore.workingPreset.global.textAlignment) {
+                        ForEach(PDFTextAlignment.allCases) { alignment in
+                            Image(systemName: alignment.systemImage)
+                                .help(alignment.displayName)
+                                .tag(alignment)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
             }
 
             Divider()
@@ -538,6 +551,38 @@ struct PDFEditorSheet: View {
                 .textFieldStyle(.roundedBorder)
                 .controlSize(.small)
                 .frame(width: 78)
+            }
+
+            HStack(spacing: 6) {
+                Toggle("Allineamento", isOn: Binding(
+                    get: { rule.wrappedValue.style.textAlignment != nil },
+                    set: { enabled in
+                        rule.wrappedValue.style.textAlignment = enabled ? presetStore.workingPreset.global.textAlignment : nil
+                    }
+                ))
+                .font(.caption)
+                .controlSize(.small)
+                Spacer()
+                if rule.wrappedValue.style.textAlignment != nil {
+                    Picker("", selection: Binding(
+                        get: { rule.wrappedValue.style.textAlignment ?? presetStore.workingPreset.global.textAlignment },
+                        set: { rule.wrappedValue.style.textAlignment = $0 }
+                    )) {
+                        ForEach(PDFTextAlignment.allCases) { alignment in
+                            Image(systemName: alignment.systemImage)
+                                .help(alignment.displayName)
+                                .tag(alignment)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(maxWidth: 150)
+                } else {
+                    Text("Eredita")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
             }
 
             optionalSliderRow(
