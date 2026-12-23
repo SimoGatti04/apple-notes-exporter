@@ -157,6 +157,46 @@ final class PDFPresetAndClassifierTests: XCTestCase {
         XCTAssertNil(cache.renderedPDFData(for: "n1", preset: preset))
     }
 
+    func test_classifierStripsStaleClassesAndAvoidsEmphasisFalsePositives() {
+        let strikeRule = ComponentRule(
+            name: "Barrato",
+            priority: 1,
+            conditions: [.hasEmphasis(bold: nil, italic: nil, underline: nil, strikethrough: true)],
+            style: .empty
+        )
+        let prefixRule = ComponentRule(
+            name: "Nota",
+            priority: 2,
+            conditions: [.textPrefix(value: ">>", caseSensitive: true)],
+            style: .empty
+        )
+
+        // <span should NOT match <s (strikethrough); stale ane-comp-* must be stripped.
+        let html = "<p class=\"ane-comp-00000000-0000-0000-0000-000000000999\"><span>Testo normale</span></p><p>>> Nota utile</p>"
+        let tagged = PDFComponentClassifier.classifyHTML(html, rules: [strikeRule, prefixRule])
+
+        XCTAssertFalse(tagged.contains("00000000-0000-0000-0000-000000000999"))
+        XCTAssertFalse(tagged.contains(strikeRule.cssClassName))
+        XCTAssertTrue(tagged.contains(prefixRule.cssClassName))
+    }
+
+    func test_structuralSignatureIgnoresStyleOnlyChanges() {
+        var rule = ComponentRule(
+            name: "Monostile",
+            priority: 40,
+            conditions: [.originalBlockType(.monostyle)],
+            style: .empty
+        )
+        let before = rule.structuralSignature
+        rule.style.lineHeight = 2.0
+        rule.style.spaceBeforePt = 18
+        rule.style.spaceAfterPt = 24
+        XCTAssertEqual(before, rule.structuralSignature)
+
+        rule.enabled = false
+        XCTAssertNotEqual(before, rule.structuralSignature)
+    }
+
     private func makeSyntheticPDF(pageCount: Int) throws -> Data {
         let data = NSMutableData()
         var mediaBox = CGRect(x: 0, y: 0, width: 400, height: 300)

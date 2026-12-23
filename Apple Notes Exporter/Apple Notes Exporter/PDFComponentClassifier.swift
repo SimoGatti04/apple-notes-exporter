@@ -15,31 +15,35 @@ enum PDFComponentClassifier {
     /// Tags top-level semantic blocks in an HTML fragment with matching `ane-comp-<id>` classes.
     /// Does not alter user text or attachment markers.
     static func classifyHTML(_ html: String, rules: [ComponentRule]) -> String {
+        let cleanedHTML = stripComponentClasses(from: html)
         let activeRules = rules
             .filter { $0.enabled }
             .sorted { $0.priority < $1.priority }
 
-        guard !activeRules.isEmpty, !html.isEmpty else {
-            return html
+        guard !activeRules.isEmpty, !cleanedHTML.isEmpty else {
+            return cleanedHTML
         }
 
         let pattern = #"<(h1|h2|h3|p|pre|blockquote|li|div)(\b[^>]*)>([\s\S]*?)</\1>"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return html
+            return cleanedHTML
         }
 
-        let nsHTML = html as NSString
-        let matches = regex.matches(in: html, options: [], range: NSRange(location: 0, length: nsHTML.length))
-        guard !matches.isEmpty else { return html }
+        let nsHTML = cleanedHTML as NSString
+        let matches = regex.matches(in: cleanedHTML, options: [], range: NSRange(location: 0, length: nsHTML.length))
+        guard !matches.isEmpty else { return cleanedHTML }
 
-        var result = html
+        var result = cleanedHTML
         for match in matches.reversed() {
             let tag = nsHTML.substring(with: match.range(at: 1)).lowercased()
             let attributes = nsHTML.substring(with: match.range(at: 2))
             let innerHTML = nsHTML.substring(with: match.range(at: 3))
 
-            // Do not hijack attachment container cards.
-            if attributes.contains("ane-pdf-attachment-card") || attributes.contains("ane-image-container") {
+            // Do not hijack attachment/URL container cards.
+            if attributes.contains("ane-pdf-attachment-card")
+                || attributes.contains("ane-image-container")
+                || attributes.contains("ane-url-card")
+                || attributes.contains("ane-attachment") {
                 continue
             }
 
@@ -55,6 +59,14 @@ enum PDFComponentClassifier {
             }
         }
         return result
+    }
+
+    /// Removes any previously applied `ane-comp-<uuid>` classes so re-classification is idempotent.
+    private static func stripComponentClasses(from html: String) -> String {
+        guard html.contains("ane-comp-") else { return html }
+        return html
+            .replacingOccurrences(of: #"\s*\bane-comp-[0-9a-f-]+\b"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: #"\s*class="\s*""#, with: "", options: .regularExpression)
     }
 
     /// Generates complete PDF CSS driven by a `PDFStylePreset`.
@@ -141,6 +153,18 @@ enum PDFComponentClassifier {
                 css += "    \(declaration) !important;\n"
             }
             css += "}"
+
+            let inlineSpanDeclarations = declarations.filter { decl in
+                decl.hasPrefix("font-") || decl.hasPrefix("line-height") || decl.hasPrefix("color:")
+                    || decl.hasPrefix("text-decoration") || decl.hasPrefix("letter-spacing")
+            }
+            if !inlineSpanDeclarations.isEmpty {
+                css += "\n.ane-content .\(rule.cssClassName) span {\n"
+                for declaration in inlineSpanDeclarations {
+                    css += "    \(declaration) !important;\n"
+                }
+                css += "}"
+            }
         }
 
         return css
@@ -185,10 +209,14 @@ enum PDFComponentClassifier {
         let hasHighlight = !highlightColors.isEmpty || innerHTML.contains("<mark") || innerHTML.contains("ane-highlight")
 
         let lowerInner = innerHTML.lowercased()
-        let isBold = lowerInner.contains("<b") || lowerInner.contains("<strong") || tag == "h1" || tag == "h2" || tag == "h3"
-        let isItalic = lowerInner.contains("<i") || lowerInner.contains("<em")
-        let isUnderline = lowerInner.contains("<u") || lowerInner.contains("underline")
-        let isStrikethrough = lowerInner.contains("<s") || lowerInner.contains("<del") || lowerInner.contains("line-through")
+        let isBold = lowerInner.range(of: #"<(b|strong)(?:\s|>|/)"#, options: .regularExpression) != nil
+            || tag == "h1" || tag == "h2" || tag == "h3"
+        let isItalic = lowerInner.range(of: #"<(i|em)(?:\s|>|/)"#, options: .regularExpression) != nil
+        let isUnderline = lowerInner.range(of: #"<u(?:\s|>|/)"#, options: .regularExpression) != nil
+            || lowerInner.contains("text-decoration: underline")
+            || lowerInner.contains("text-decoration:underline")
+        let isStrikethrough = lowerInner.range(of: #"<(s|del)(?:\s|>|/)"#, options: .regularExpression) != nil
+            || lowerInner.contains("line-through")
 
         return BlockFeatures(
             blockType: blockType,

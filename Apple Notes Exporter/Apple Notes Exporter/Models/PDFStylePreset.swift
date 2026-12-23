@@ -341,6 +341,26 @@ struct ComponentRule: Codable, Equatable, Identifiable {
         "ane-comp-\(id.uuidString.lowercased())"
     }
 
+    /// Structural matching signature excluding visual `style`, so style-only edits
+    /// can update CSS instantaneously without re-classifying HTML or replacing the DOM.
+    struct StructuralSignature: Equatable {
+        let id: UUID
+        let enabled: Bool
+        let priority: Int
+        let matchMode: RuleMatchMode
+        let conditions: [RuleCondition]
+    }
+
+    var structuralSignature: StructuralSignature {
+        StructuralSignature(
+            id: id,
+            enabled: enabled,
+            priority: priority,
+            matchMode: matchMode,
+            conditions: conditions
+        )
+    }
+
     init(
         id: UUID = UUID(),
         name: String,

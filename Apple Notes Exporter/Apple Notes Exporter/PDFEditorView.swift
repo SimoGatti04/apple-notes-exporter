@@ -79,7 +79,7 @@ struct PDFEditorSheet: View {
     @State private var liveCSS: String = ""
     @State private var rawHTMLByNoteID: [String: String] = [:]
     @State private var lastClassifiedNoteID: String?
-    @State private var lastClassifiedRules: [ComponentRule] = []
+    @State private var lastClassifiedSignatures: [ComponentRule.StructuralSignature] = []
     @State private var previewError: String?
     @State private var isRenderingPreview: Bool = false
     @State private var previewTask: Task<Void, Never>?
@@ -126,6 +126,9 @@ struct PDFEditorSheet: View {
             schedulePreviewRender()
         }
         .onChange(of: activeNoteIndex) { _ in
+            schedulePreviewRender()
+        }
+        .onChange(of: activeNote?.id) { _ in
             schedulePreviewRender()
         }
         .onChange(of: previewMode) { _ in
@@ -995,7 +998,8 @@ struct PDFEditorSheet: View {
         // Never mutate `exportViewModel.configurations` during live tweaks (avoids cascading SwiftUI redraws & disk saves).
         if previewMode == .live {
             previewError = nil
-            let rulesChanged = (lastClassifiedNoteID != note.id) || (lastClassifiedRules != preset.rules)
+            let currentSignatures = preset.rules.map(\.structuralSignature)
+            let rulesChanged = (lastClassifiedNoteID != note.id) || (lastClassifiedSignatures != currentSignatures)
 
             if let cachedRaw = rawHTMLByNoteID[note.id] {
                 if !rulesChanged {
@@ -1019,7 +1023,7 @@ struct PDFEditorSheet: View {
                         self.liveBodyHTML = body
                         self.liveCSS = css
                         self.lastClassifiedNoteID = note.id
-                        self.lastClassifiedRules = preset.rules
+                        self.lastClassifiedSignatures = currentSignatures
                         self.isRenderingPreview = false
                     }
                 }
@@ -1027,7 +1031,6 @@ struct PDFEditorSheet: View {
             }
 
             isRenderingPreview = true
-            exportViewModel.activePDFPreset = preset
             previewTask = Task {
                 do {
                     let raw = try await exportViewModel.generateLivePreviewBodyHTML(for: note)
@@ -1047,7 +1050,7 @@ struct PDFEditorSheet: View {
                         self.liveBodyHTML = classified
                         self.liveCSS = css
                         self.lastClassifiedNoteID = note.id
-                        self.lastClassifiedRules = preset.rules
+                        self.lastClassifiedSignatures = currentSignatures
                         self.isRenderingPreview = false
                     }
                 } catch is CancellationError {

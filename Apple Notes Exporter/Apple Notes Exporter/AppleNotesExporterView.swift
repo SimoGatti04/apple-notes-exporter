@@ -702,7 +702,7 @@ struct AppleNotesExporterView: View {
 
     var body: some View {
         Group {
-            if notesViewModel.selectedCount == 0 {
+            if notesViewModel.selectedCount == 0 || showNoteSelectorView {
                 emptySelectionWorkspace
             } else {
                 PDFEditorWorkspace(

@@ -286,6 +286,7 @@ class NoteHTMLGenerator {
                 }
 
                 let parts = renderedSegment.components(separatedBy: "\n")
+                var currentBlockTags = blockTags
                 for (partIndex, part) in parts.enumerated() {
                     if partIndex > 0 {
                         if activeBlockSignature != nil {
@@ -293,19 +294,22 @@ class NoteHTMLGenerator {
                             activeBlockSignature = nil
                             activeBlockCloseTag = ""
                         }
+                        if !run.hasParagraphStyle {
+                            currentBlockTags = ("", "")
+                        }
                         html += "<br>"
                     }
 
                     if !part.isEmpty {
-                        let desiredSignature = blockTags.open.isEmpty ? nil : blockTags.open
+                        let desiredSignature = currentBlockTags.open.isEmpty ? nil : currentBlockTags.open
                         if activeBlockSignature != desiredSignature {
                             if activeBlockSignature != nil {
                                 html += activeBlockCloseTag
                             }
                             activeBlockSignature = desiredSignature
-                            activeBlockCloseTag = desiredSignature == nil ? "" : blockTags.close
+                            activeBlockCloseTag = desiredSignature == nil ? "" : currentBlockTags.close
                             if desiredSignature != nil {
-                                html += blockTags.open
+                                html += currentBlockTags.open
                             }
                         }
                         html += tags.open + part + tags.close

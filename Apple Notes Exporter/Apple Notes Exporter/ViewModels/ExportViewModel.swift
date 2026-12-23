@@ -166,13 +166,19 @@ enum PDFWebViewIsolation {
         return configuration
     }
 
+    private static var cachedContentRuleList: WKContentRuleList?
+
     private static func compileExternalResourceBlockingRule() async throws -> WKContentRuleList {
-        try await withCheckedThrowingContinuation { continuation in
+        if let cachedContentRuleList {
+            return cachedContentRuleList
+        }
+        return try await withCheckedThrowingContinuation { continuation in
             WKContentRuleListStore.default().compileContentRuleList(
                 forIdentifier: "AppleNotesExporterPDFNoHTTP-v1",
                 encodedContentRuleList: externalResourceBlockingRuleJSON
             ) { ruleList, error in
                 if let ruleList {
+                    cachedContentRuleList = ruleList
                     continuation.resume(returning: ruleList)
                 } else if let error {
                     continuation.resume(throwing: error)
@@ -742,7 +748,11 @@ class ExportViewModel: ObservableObject {
         config.embedImagesInline = true
         config.linkEmbeddedImages = false
 
-        let pageSize = (activePDFPreset?.global.pageSize ?? configurations.pdf.pageSize).dimensions
+        let previousPreset = activePDFPreset
+        activePDFPreset = nil
+        defer { activePDFPreset = previousPreset }
+
+        let pageSize = (previousPreset?.global.pageSize ?? configurations.pdf.pageSize).dimensions
         let fullHTML = try await generateHTML(
             for: note,
             config: config,
@@ -750,7 +760,7 @@ class ExportViewModel: ObservableObject {
             attachmentPaths: attachmentPaths,
             exportDirectory: staging,
             pdfPageSize: CGSize(width: pageSize.width, height: pageSize.height),
-            pdfMargins: activePDFPreset.map {
+            pdfMargins: previousPreset.map {
                 NSEdgeInsets(
                     top: $0.global.margins.topPt,
                     left: $0.global.margins.leftPt,
@@ -761,10 +771,14 @@ class ExportViewModel: ObservableObject {
             standalonePDF: true
         )
 
-        // Extract inner content of <main class="ane-content" id="ane-content">...</main>
+        // Extract inner content of <main class="ane-content">...</main> (legacy wrapper)
         if let startMarker = fullHTML.range(of: "<main class=\"ane-content\" id=\"ane-content\">"),
            let endMarker = fullHTML.range(of: "</main>", options: .backwards, range: startMarker.upperBound..<fullHTML.endIndex) {
             return String(fullHTML[startMarker.upperBound..<endMarker.lowerBound])
+        }
+        if let divStart = fullHTML.range(of: "<div class=\"ane-content\">"),
+           let divEnd = fullHTML.range(of: "</div>\n</body>", options: .backwards, range: divStart.upperBound..<fullHTML.endIndex) {
+            return String(fullHTML[divStart.upperBound..<divEnd.lowerBound])
         }
         return fullHTML
     }
