@@ -1267,55 +1267,6 @@ final class ExportSupportTests: XCTestCase {
 
     // MARK: - Format bridges that cannot be derived
 
-    func test_everyFormat_roundTripsThroughItsAdvertisedToken() {
-        // The CLI parser switches over arbitrary user text, so it cannot be
-        // exhaustive. A format added to the enum but not to that switch would
-        // be unreachable from the CLI and MCP with nothing failing to compile.
-        for format in ExportFormat.allCases {
-            XCTAssertEqual(
-                ExportFormat(cliString: format.cliToken), format,
-                "\(format.rawValue) is not reachable by its advertised token '\(format.cliToken)'"
-            )
-            XCTAssertEqual(
-                ExportFormat(cliString: format.rawValue), format,
-                "\(format.rawValue) is not reachable by its raw value"
-            )
-        }
-    }
-
-    func test_advertisedTokensListsEveryFormat() {
-        // Regression: the CLI's "Valid formats:" line was hand-written and
-        // omitted pdf.
-        let advertised = ExportFormat.advertisedTokens
-        for format in ExportFormat.allCases {
-            XCTAssertTrue(
-                advertised.contains(format.cliToken),
-                "\(format.rawValue) is missing from the advertised list"
-            )
-        }
-    }
-
-    @available(macOS 13.0, *)
-    func test_everyFormat_hasAShortcutsOption() throws {
-        // AppIntents bridges two hand-maintained enums with a force unwrap
-        // (`ExportFormat(rawValue: self.rawValue)!`), so a mismatch traps inside
-        // a Shortcut instead of failing to build. Nothing could check this until
-        // AppIntents.swift was added to the app target: it was absent from
-        // project.pbxproj, so the whole Shortcuts integration compiled into
-        // nothing and the type did not exist.
-        for format in ExportFormat.allCases {
-            let option = ExportFormatOption(rawValue: format.rawValue)
-            XCTAssertNotNil(option, "\(format.rawValue) has no Shortcuts option; the force unwrap would trap")
-            XCTAssertEqual(option?.toExportFormat, format)
-        }
-        for option in ExportFormatOption.allCases {
-            XCTAssertNotNil(
-                ExportFormat(rawValue: option.rawValue),
-                "\(option.rawValue) has no matching ExportFormat"
-            )
-        }
-    }
-
     func test_archiveFormats_haveDistinctExtensions() {
         let extensions = ExportArchiveFormat.allCases.map(\.fileExtension)
         XCTAssertEqual(Set(extensions).count, extensions.count, "archive extensions collide")

@@ -56,7 +56,6 @@ class AppleNotesExporterState: ObservableObject {
     @Published var triggerSelectNotes: Bool = false
     @Published var triggerChooseFolder: Bool = false
     @Published var triggerExport: Bool = false
-    @Published var triggerMCPSetup: Bool = false
 
     // Export Log Window reference
     var exportLogWindow: NSWindow?
@@ -383,43 +382,20 @@ struct Apple_Notes_ExporterApp: App {
             // at the documentation that actually exists instead.
             CommandGroup(replacing: .help) {
                 Button("Apple Notes Exporter Help") {
-                    openDocumentation("https://github.com/kzaremski/apple-notes-exporter#readme")
+                    openDocumentation("https://github.com/SimoGatti04/apple-notes-exporter#readme")
                 }
                 .keyboardShortcut("?", modifiers: [.command])
 
                 Divider()
 
-                Button("Export Formats") {
-                    openDocumentation("https://github.com/kzaremski/apple-notes-exporter#export-formats")
-                }
                 Button("Full Disk Access Setup") {
-                    openDocumentation("https://github.com/kzaremski/apple-notes-exporter#installation")
+                    openDocumentation("https://github.com/SimoGatti04/apple-notes-exporter#apple-notes-permission")
                 }
-                Button("Command Line & Automation") {
-                    openDocumentation("https://github.com/kzaremski/apple-notes-exporter#scripting--automation")
-                }
-
-                Divider()
-
-                Button("Connect to an AI Assistant...") {
-                    sharedState.triggerMCPSetup = true
-                }
-                .disabled(!sharedState.licenseAccepted)
-
-                Button("Copy MCP Server Config") {
-                    MCPServer.copyConfigurationToClipboard()
-                }
-                .disabled(MCPServer.executableURL == nil)
-
-                Button("Reveal MCP Server in Finder") {
-                    MCPServer.revealInFinder()
-                }
-                .disabled(MCPServer.executableURL == nil)
 
                 Divider()
 
                 Button("Report an Issue...") {
-                    openDocumentation("https://github.com/kzaremski/apple-notes-exporter/issues/new")
+                    openDocumentation("https://github.com/SimoGatti04/apple-notes-exporter/issues/new")
                 }
             }
         }

@@ -285,22 +285,6 @@ final class EngineParityTests: XCTestCase {
         await viewModel.exportNotes(notes, toDirectory: output, format: format, includeAttachments: true)
     }
 
-    private func exportViaCLI(
-        format: ExportFormat, db: String, to output: URL, configure: (inout ExportConfigurations) -> Void = { _ in }
-    ) async throws {
-        var configs = ExportConfigurations.default
-        configure(&configs)
-        let engine = CLIExportEngine(databasePath: db, configurations: configs)
-        let repository = DatabaseNotesRepository(databasePath: db)
-        let notes = try await repository.fetchNotes(includeDeleted: false)
-        _ = try await engine.exportNotes(
-            notes, toDirectory: output, format: format,
-            includeAttachments: true, verbose: false,
-            allKnownNoteIds: Set(notes.map(\.id)),
-            progressHandler: { _, _ in }
-        )
-    }
-
     // MARK: - Tests
 
     func test_pdfPreviewUsesStandaloneRendererWithoutChangingExportState() async throws {
@@ -801,35 +785,6 @@ final class EngineParityTests: XCTestCase {
         XCTAssertGreaterThan(pdfs[0].pathComponents.count, output.pathComponents.count + 1)
     }
 
-    func test_appAndCLIRespectFlatAndNotesFolderOrganization() async throws {
-        let db = try makeFixtureDatabase()
-        let expectedPaths: [ExportFolderOrganization: Set<String>] = [
-            .allTogether: ["First Note.md", "Second Note & Friends.md", "Work Note.md"],
-            .asInNotes: [
-                "Fixture/Notes/First Note.md",
-                "Fixture/Notes/Second Note & Friends.md",
-                "Fixture/Work/Work Note.md"
-            ]
-        ]
-
-        for organization in [ExportFolderOrganization.allTogether, .asInNotes] {
-            let appOut = try makeOutputDirectory()
-            let cliOut = try makeOutputDirectory()
-            try await exportViaApp(format: .markdown, db: db, to: appOut) {
-                $0.folderOrganization = organization
-            }
-            try await exportViaCLI(format: .markdown, db: db, to: cliOut) {
-                $0.folderOrganization = organization
-            }
-
-            let appFiles = filesUnder(appOut)
-            let cliFiles = filesUnder(cliOut)
-            XCTAssertEqual(Set(appFiles.keys), expectedPaths[organization])
-            XCTAssertEqual(Set(cliFiles.keys), expectedPaths[organization])
-            XCTAssertEqual(appFiles, cliFiles, "App and CLI output should agree for \(organization)")
-        }
-    }
-
     func test_appArchiveExportsHonorFlatAndNotesOrganizationForZIPAndTAR() async throws {
         let db = try makeFixtureDatabase()
         let repository = DatabaseNotesRepository(databasePath: db)
@@ -905,132 +860,6 @@ final class EngineParityTests: XCTestCase {
         }
         XCTAssertTrue(exportedText.contains { $0.contains("First selected marker") })
         XCTAssertTrue(exportedText.contains { $0.contains("Second selected marker") })
-    }
-
-    func test_appAndCLIProduceTheSameFilesForEveryTextFormat() async throws {
-        let db = try makeFixtureDatabase()
-
-        // The packaged formats carry timestamps and compressed streams, so they
-        // never compare byte for byte; they are compared by structure in
-        // test_appAndCLIProduceTheSamePackagedStructure.
-        let formats = ExportFormat.allCases.filter { !$0.isBinaryFormat }
-
-        var mismatches: [String] = []
-
-        for format in formats {
-            let appOut = try makeOutputDirectory()
-            let cliOut = try makeOutputDirectory()
-
-            try await exportViaApp(format: format, db: db, to: appOut)
-            try await exportViaCLI(format: format, db: db, to: cliOut)
-
-            let appFiles = filesUnder(appOut)
-            let cliFiles = filesUnder(cliOut)
-
-            if Set(appFiles.keys) != Set(cliFiles.keys) {
-                let onlyApp = Set(appFiles.keys).subtracting(cliFiles.keys).sorted()
-                let onlyCLI = Set(cliFiles.keys).subtracting(appFiles.keys).sorted()
-                mismatches.append("\(format.rawValue): different files. app-only=\(onlyApp) cli-only=\(onlyCLI)")
-                continue
-            }
-
-            for (path, appText) in appFiles.sorted(by: { $0.key < $1.key }) {
-                let cliText = cliFiles[path] ?? ""
-                if normalize(appText) != normalize(cliText) {
-                    dump("\(format.rawValue)-\(path)", app: normalize(appText), cli: normalize(cliText))
-                    mismatches.append("\(format.rawValue): \(path) differs\n"
-                        + "  app: \(firstDifference(normalize(appText), normalize(cliText)))")
-                }
-            }
-        }
-
-        record(mismatches, as: "per-note")
-        XCTAssertTrue(
-            mismatches.isEmpty,
-            "The app and the CLI disagree:\n" + mismatches.joined(separator: "\n")
-        )
-    }
-
-    func test_appAndCLIAgreeOnSingleFileOutput() async throws {
-        let db = try makeFixtureDatabase()
-        var mismatches: [String] = []
-
-        for format in ExportFormat.allCases where format.supportsConcatenation {
-            let appOut = try makeOutputDirectory()
-            let cliOut = try makeOutputDirectory()
-            let single = { (c: inout ExportConfigurations) in c.concatenateOutput = true }
-
-            try await exportViaApp(format: format, db: db, to: appOut, configure: single)
-            try await exportViaCLI(format: format, db: db, to: cliOut, configure: single)
-
-            let appFiles = filesUnder(appOut)
-            let cliFiles = filesUnder(cliOut)
-
-            guard appFiles.count == 1, cliFiles.count == 1 else {
-                mismatches.append("\(format.rawValue): expected one file each, got app=\(appFiles.count) cli=\(cliFiles.count)")
-                continue
-            }
-            let appText = normalize(appFiles.values.first ?? "")
-            let cliText = normalize(cliFiles.values.first ?? "")
-            if appText != cliText {
-                dump("single-\(format.rawValue)", app: appText, cli: cliText)
-                mismatches.append("\(format.rawValue): joined output differs\n  \(firstDifference(appText, cliText))")
-            }
-        }
-
-        record(mismatches, as: "single-file")
-        XCTAssertTrue(
-            mismatches.isEmpty,
-            "The app and the CLI disagree on Single File output:\n" + mismatches.joined(separator: "\n")
-        )
-    }
-
-    /// A parity failure is a long report, and `xcodebuild`'s summary output
-    /// truncates assertion messages. Write it somewhere readable too.
-    /// DOCX, ODT and EPUB are zip containers whose bytes differ every run, so
-    /// compare what is inside them instead: the same files, in the same places.
-    ///
-    /// PDF is left out. It renders through WebKit asynchronously, which makes
-    /// it the one format whose output this test cannot compare cheaply — the
-    /// export matrix covers it structurally instead.
-    func test_appAndCLIProduceTheSamePackagedStructure() async throws {
-        let db = try makeFixtureDatabase()
-        var mismatches: [String] = []
-
-        for format in ExportFormat.allCases where format.isBinaryFormat && format != .pdf {
-            let appOut = try makeOutputDirectory()
-            let cliOut = try makeOutputDirectory()
-
-            try await exportViaApp(format: format, db: db, to: appOut)
-            try await exportViaCLI(format: format, db: db, to: cliOut)
-
-            let appFiles = Set(filesUnder(appOut).keys)
-            let cliFiles = Set(filesUnder(cliOut).keys)
-            guard appFiles == cliFiles else {
-                mismatches.append("\(format.rawValue): different files. "
-                    + "app-only=\(appFiles.subtracting(cliFiles).sorted()) "
-                    + "cli-only=\(cliFiles.subtracting(appFiles).sorted())")
-                continue
-            }
-
-            for relative in appFiles.sorted() {
-                let appMembers = zipMembers(at: appOut.appendingPathComponent(relative))
-                let cliMembers = zipMembers(at: cliOut.appendingPathComponent(relative))
-                if appMembers.isEmpty {
-                    mismatches.append("\(format.rawValue): \(relative) is not a readable zip container")
-                } else if appMembers != cliMembers {
-                    mismatches.append("\(format.rawValue): \(relative) holds different members. "
-                        + "app-only=\(appMembers.subtracting(cliMembers).sorted()) "
-                        + "cli-only=\(cliMembers.subtracting(appMembers).sorted())")
-                }
-            }
-        }
-
-        record(mismatches, as: "packaged")
-        XCTAssertTrue(
-            mismatches.isEmpty,
-            "The app and the CLI disagree on packaged output:\n" + mismatches.joined(separator: "\n")
-        )
     }
 
     private func makeSyntheticPDF(pageCount: Int) throws -> Data {

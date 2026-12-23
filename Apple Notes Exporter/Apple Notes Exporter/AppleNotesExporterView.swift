@@ -294,7 +294,6 @@ struct AppleNotesExporterView: View {
     @State private var showFormatOptionsView: Bool = false
     @State private var showAdvancedOutputOptionsView: Bool = false
     @State private var showPDFPreview: Bool = false
-    @State private var showMCPSetupView: Bool = false
     @State private var showAlert: Bool = false
     @State private var activeAlert: ActiveAlert = .noneSelected
     @State private var showSyncWarning: Bool = false
@@ -645,7 +644,6 @@ struct AppleNotesExporterView: View {
                         Button("Opzioni avanzate…") { showAdvancedOutputOptionsView = true }
                             .accessibilityIdentifier("advancedOutputOptionsButton")
                         Divider()
-                        Button("Configurazione MCP…") { showMCPSetupView = true }
                         Button("Permessi e licenza…") { showLicensePermissionsView = true }
                     } label: {
                         Image(systemName: "gearshape")
@@ -762,12 +760,6 @@ struct AppleNotesExporterView: View {
                 triggerExportNotes()
             }
         }
-        .onChange(of: sharedState.triggerMCPSetup) { trigger in
-            if trigger {
-                showMCPSetupView = true
-                sharedState.triggerMCPSetup = false
-            }
-        }
         .onChange(of: outputFormat) { newFormat in
             let supportsConcat = ExportFormat(rawValue: newFormat)?.supportsConcatenation ?? false
             normalizeOutputPathForContainer()
@@ -808,9 +800,6 @@ struct AppleNotesExporterView: View {
         .sheet(isPresented: $showNoteSelectorView) {
             NoteSelectorView(sharedState: sharedState, showNoteSelectorView: $showNoteSelectorView)
                 .frame(width: 920, height: 620)
-        }
-        .sheet(isPresented: $showMCPSetupView) {
-            MCPSetupView(showMCPSetupView: $showMCPSetupView)
         }
         .sheet(isPresented: $showFormatOptionsView) {
             if let format = ExportFormat(rawValue: outputFormat) {
