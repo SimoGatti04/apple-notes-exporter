@@ -705,16 +705,68 @@ class ExportViewModel: ObservableObject {
     .ane-pdf-attachment-status { grid-column: 1 / -1; color: #475569; font-size: 7pt; }
     """
 
-    /// Generates raw semantic HTML (with inline base64 images) for a note so the
-    /// live `WKWebView` preview can re-classify and re-style in memory with zero DB reads.
+    /// Generates processed semantic HTML body (identical to the standalone PDF pipeline:
+    /// inline base64 images, tables, PDF attachment cards, link cards) once per note so
+    /// the live `WKWebView` preview stays faithful to the paginated PDF while updating instantaneously.
     func generateLivePreviewBodyHTML(for note: NotesNote) async throws -> String {
+        let staging = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ane-live-preview-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: staging,
+            withIntermediateDirectories: false,
+            attributes: [.posixPermissions: 0o700]
+        )
+        defer { try? FileManager.default.removeItem(at: staging) }
+
+        var attachmentPaths: [String: String] = [:]
+        let inlineImageAttachments = note.attachments.filter {
+            HTMLAttachmentProcessor.isInlineImageType($0.typeUTI)
+                && $0.typeUTI != "com.apple.notes.gallery"
+        }
+        if !inlineImageAttachments.isEmpty {
+            let result = try await exportNoteAttachments(
+                inlineImageAttachments,
+                toDirectory: staging,
+                outputRoot: staging,
+                noteBaseName: Self.safeFlatPDFBaseName(note.title),
+                noteTitle: note.title,
+                creationDate: note.creationDate,
+                modificationDate: note.modificationDate,
+                sharedAttachmentsFolder: false,
+                repository: repository
+            )
+            attachmentPaths = result.paths
+        }
+
         var config = configurations.pdf.htmlConfiguration
         config.embedImagesInline = true
         config.linkEmbeddedImages = false
 
-        let rawHTML = try await repository.generateHTML(forNoteId: note.id)
-        let base = rawHTML ?? ""
-        return base
+        let pageSize = (activePDFPreset?.global.pageSize ?? configurations.pdf.pageSize).dimensions
+        let fullHTML = try await generateHTML(
+            for: note,
+            config: config,
+            forPDF: true,
+            attachmentPaths: attachmentPaths,
+            exportDirectory: staging,
+            pdfPageSize: CGSize(width: pageSize.width, height: pageSize.height),
+            pdfMargins: activePDFPreset.map {
+                NSEdgeInsets(
+                    top: $0.global.margins.topPt,
+                    left: $0.global.margins.leftPt,
+                    bottom: $0.global.margins.bottomPt,
+                    right: $0.global.margins.rightPt
+                )
+            } ?? config.toNSEdgeInsets(),
+            standalonePDF: true
+        )
+
+        // Extract inner content of <main class="ane-content" id="ane-content">...</main>
+        if let startMarker = fullHTML.range(of: "<main class=\"ane-content\" id=\"ane-content\">"),
+           let endMarker = fullHTML.range(of: "</main>", options: .backwards, range: startMarker.upperBound..<fullHTML.endIndex) {
+            return String(fullHTML[startMarker.upperBound..<endMarker.lowerBound])
+        }
+        return fullHTML
     }
 
     /// Render an in-memory PDF preview through the exact standalone-PDF path

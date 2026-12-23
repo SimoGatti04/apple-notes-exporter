@@ -201,7 +201,9 @@ struct PDFEditorSheet: View {
                     LiveHTMLPreviewRepresentable(
                         bodyHTML: liveBodyHTML,
                         css: liveCSS,
-                        margins: presetStore.workingPreset.global.margins
+                        margins: presetStore.workingPreset.global.margins,
+                        pageSize: presetStore.workingPreset.global.pageSize,
+                        orientation: presetStore.workingPreset.global.orientation
                     )
                 } else if let error = previewError {
                     previewErrorView(error)
@@ -1021,26 +1023,45 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
     let bodyHTML: String
     let css: String
     let margins: PDFPageMargins
+    let pageSize: PDFConfiguration.PageSize
+    let orientation: PDFPageOrientation
 
     final class Coordinator {
         var didLoadShell = false
         var lastBodyHTML = ""
         var lastCSS = ""
-        var lastMargins: PDFPageMargins?
+        var lastGeometryKey = ""
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
+
+    private var geometryKey: String {
+        "\(pageSize.rawValue)-\(orientation.rawValue)-\(margins.cssValue)"
+    }
+
+    private var resolvedPageSize: CGSize {
+        let base = pageSize.dimensions
+        if orientation == .landscape {
+            return CGSize(width: max(base.width, base.height), height: min(base.width, base.height))
+        }
+        return CGSize(width: base.width, height: base.height)
+    }
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
-        let shell = Self.makeDocumentHTML(bodyHTML: bodyHTML, css: css, margins: margins)
+        let shell = Self.makeDocumentHTML(
+            bodyHTML: bodyHTML,
+            css: css,
+            margins: margins,
+            pageSize: resolvedPageSize
+        )
         webView.loadHTMLString(shell, baseURL: nil)
         context.coordinator.didLoadShell = true
         context.coordinator.lastBodyHTML = bodyHTML
         context.coordinator.lastCSS = css
-        context.coordinator.lastMargins = margins
+        context.coordinator.lastGeometryKey = geometryKey
         return webView
     }
 
@@ -1048,8 +1069,8 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
         let coord = context.coordinator
         guard coord.didLoadShell else { return }
 
-        if coord.lastCSS != css || coord.lastMargins != margins {
-            let fullCSS = Self.sheetCSS(margins: margins) + "\n" + css
+        if coord.lastCSS != css || coord.lastGeometryKey != geometryKey {
+            let fullCSS = Self.sheetCSS(margins: margins, pageSize: resolvedPageSize) + "\n" + css
             let escapedCSS = Self.jsStringLiteral(fullCSS)
             webView.evaluateJavaScript("""
                 (function() {
@@ -1058,7 +1079,7 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
                 })();
             """, completionHandler: nil)
             coord.lastCSS = css
-            coord.lastMargins = margins
+            coord.lastGeometryKey = geometryKey
         }
 
         if coord.lastBodyHTML != bodyHTML {
@@ -1073,19 +1094,29 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
         }
     }
 
-    private static func sheetCSS(margins: PDFPageMargins) -> String {
-        """
+    private static func sheetCSS(margins: PDFPageMargins, pageSize: CGSize) -> String {
+        let widthPt = formatCSSNumber(Double(pageSize.width))
+        let heightPt = formatCSSNumber(Double(pageSize.height))
+        return """
         html, body {
             background: #e5e7eb !important;
             padding: 18px !important;
             margin: 0 !important;
         }
         main.ane-content {
-            background: #ffffff;
-            box-shadow: 0 2px 12px rgba(0,0,0,0.12);
-            border-radius: 3px;
-            max-width: 760px;
-            min-height: 600px;
+            background-color: #ffffff;
+            background-image: repeating-linear-gradient(
+                to bottom,
+                transparent 0,
+                transparent calc(\(heightPt)pt - 1px),
+                rgba(59, 130, 246, 0.35) calc(\(heightPt)pt - 1px),
+                rgba(59, 130, 246, 0.35) \(heightPt)pt
+            );
+            box-shadow: 0 2px 12px rgba(0,0,0,0.14);
+            border-radius: 2px;
+            width: \(widthPt)pt;
+            max-width: \(widthPt)pt;
+            min-height: \(heightPt)pt;
             margin: 0 auto;
             padding: \(margins.cssValue);
             box-sizing: border-box;
@@ -1093,14 +1124,14 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
         """
     }
 
-    private static func makeDocumentHTML(bodyHTML: String, css: String, margins: PDFPageMargins) -> String {
+    private static func makeDocumentHTML(bodyHTML: String, css: String, margins: PDFPageMargins, pageSize: CGSize) -> String {
         """
         <!DOCTYPE html>
         <html lang="it">
         <head>
         <meta charset="utf-8">
         <style id="ane-preset-css">
-        \(sheetCSS(margins: margins))
+        \(sheetCSS(margins: margins, pageSize: pageSize))
         \(css)
         </style>
         </head>
