@@ -78,6 +78,8 @@ struct PDFEditorSheet: View {
     @State private var liveBodyHTML: String = ""
     @State private var liveCSS: String = ""
     @State private var rawHTMLByNoteID: [String: String] = [:]
+    @State private var lastClassifiedNoteID: String?
+    @State private var lastClassifiedRules: [ComponentRule] = []
     @State private var previewError: String?
     @State private var isRenderingPreview: Bool = false
     @State private var previewTask: Task<Void, Never>?
@@ -999,13 +1001,37 @@ struct PDFEditorSheet: View {
         exportViewModel.configurations.pdf.htmlConfiguration.marginUnit = .pt
         exportViewModel.configurations.pdf.attachmentMode = (preset.attachments.mode == .embedOnly) ? .embedOnly : .previewAndEmbed
 
-        // FAST PATH: Instant in-memory live HTML/CSS update (no WebKit print, no DB reload!)
+        // FAST PATH: Off-main-thread CSS / HTML classification (zero UI blocking!)
         if previewMode == .live {
             previewError = nil
+            let rulesChanged = (lastClassifiedNoteID != note.id) || (lastClassifiedRules != preset.rules)
+
             if let cachedRaw = rawHTMLByNoteID[note.id] {
-                liveBodyHTML = PDFComponentClassifier.classifyHTML(cachedRaw, rules: preset.rules)
-                liveCSS = PDFComponentClassifier.generateCSS(for: preset) + "\n" + ExportViewModel.pdfAttachmentCardCSS
-                isRenderingPreview = false
+                previewTask = Task {
+                    let css = await Task.detached(priority: .userInitiated) {
+                        PDFComponentClassifier.generateCSS(for: preset) + "\n" + ExportViewModel.pdfAttachmentCardCSS
+                    }.value
+                    let body: String?
+                    if rulesChanged {
+                        let rules = preset.rules
+                        body = await Task.detached(priority: .userInitiated) {
+                            PDFComponentClassifier.classifyHTML(cachedRaw, rules: rules)
+                        }.value
+                    } else {
+                        body = nil
+                    }
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        guard self.previewGeneration == currentGeneration else { return }
+                        self.liveCSS = css
+                        if let body {
+                            self.liveBodyHTML = body
+                            self.lastClassifiedNoteID = note.id
+                            self.lastClassifiedRules = preset.rules
+                        }
+                        self.isRenderingPreview = false
+                    }
+                }
                 return
             }
 
@@ -1014,11 +1040,21 @@ struct PDFEditorSheet: View {
                 do {
                     let raw = try await exportViewModel.generateLivePreviewBodyHTML(for: note)
                     guard !Task.isCancelled else { return }
+                    let rules = preset.rules
+                    let (classified, css) = await Task.detached(priority: .userInitiated) {
+                        (
+                            PDFComponentClassifier.classifyHTML(raw, rules: rules),
+                            PDFComponentClassifier.generateCSS(for: preset) + "\n" + ExportViewModel.pdfAttachmentCardCSS
+                        )
+                    }.value
+                    guard !Task.isCancelled else { return }
                     await MainActor.run {
                         guard self.previewGeneration == currentGeneration else { return }
                         self.rawHTMLByNoteID[note.id] = raw
-                        self.liveBodyHTML = PDFComponentClassifier.classifyHTML(raw, rules: preset.rules)
-                        self.liveCSS = PDFComponentClassifier.generateCSS(for: preset) + "\n" + ExportViewModel.pdfAttachmentCardCSS
+                        self.liveBodyHTML = classified
+                        self.liveCSS = css
+                        self.lastClassifiedNoteID = note.id
+                        self.lastClassifiedRules = preset.rules
                         self.isRenderingPreview = false
                     }
                 } catch is CancellationError {
