@@ -76,6 +76,7 @@ struct AppleNotesExporterView: View {
         }
 
         let selectedNotes = notesViewModel.selectedNotes
+        exportViewModel.activePDFPreset = presetStore.workingPreset
 
         // Reset
         sharedState.update()

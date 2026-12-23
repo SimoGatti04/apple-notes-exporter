@@ -409,6 +409,111 @@ struct PDFEditorSheet: View {
             }
             .controlSize(.small)
 
+            // Conditions list + add menu
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Condizioni")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Menu {
+                        ForEach(OriginalBlockType.allCases) { blockType in
+                            Button("Tipo: \(blockType.displayName)") {
+                                rule.wrappedValue.conditions.append(.originalBlockType(blockType))
+                            }
+                        }
+                        Divider()
+                        Button("Evidenziato (qualsiasi colore)") {
+                            rule.wrappedValue.conditions.append(.hasHighlight(color: nil))
+                        }
+                        Button("Grassetto originale") {
+                            rule.wrappedValue.conditions.append(.hasEmphasis(bold: true, italic: nil, underline: nil, strikethrough: nil))
+                        }
+                        Button("Corsivo originale") {
+                            rule.wrappedValue.conditions.append(.hasEmphasis(bold: nil, italic: true, underline: nil, strikethrough: nil))
+                        }
+                        Button("Dimensione originale ≥ 14pt") {
+                            rule.wrappedValue.conditions.append(.originalFontSize(min: 14, max: nil))
+                        }
+                        Divider()
+                        Button("Inizia con prefisso/simboli…") {
+                            rule.wrappedValue.conditions.append(.textPrefix(value: ">>", caseSensitive: false))
+                        }
+                        Button("Contiene testo…") {
+                            rule.wrappedValue.conditions.append(.textContains(value: "NOTA", caseSensitive: false))
+                        }
+                        Button("Espressione regolare…") {
+                            rule.wrappedValue.conditions.append(.regex(pattern: "^[0-9]+\\."))
+                        }
+                    } label: {
+                        Label("Aggiungi condizione", systemImage: "plus.circle")
+                            .font(.caption2)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+
+                ForEach(Array(rule.wrappedValue.conditions.enumerated()), id: \.offset) { index, condition in
+                    conditionRow(rule: rule, index: index, condition: condition)
+                }
+            }
+            .padding(6)
+            .background(SwiftUI.Color(nsColor: .textBackgroundColor).opacity(0.6))
+            .cornerRadius(5)
+
+            Divider()
+
+            // Font family override
+            HStack {
+                Toggle("Carattere", isOn: Binding(
+                    get: { rule.wrappedValue.style.fontFamily != nil },
+                    set: { enabled in
+                        rule.wrappedValue.style.fontFamily = enabled ? presetStore.workingPreset.global.fontFamily : nil
+                    }
+                ))
+                .font(.caption)
+                .controlSize(.small)
+                Spacer()
+                if rule.wrappedValue.style.fontFamily != nil {
+                    Picker("", selection: Binding(
+                        get: { rule.wrappedValue.style.fontFamily ?? presetStore.workingPreset.global.fontFamily },
+                        set: { rule.wrappedValue.style.fontFamily = $0 }
+                    )) {
+                        ForEach(HTMLConfiguration.FontFamily.allCases, id: \.self) { family in
+                            Text(family.rawValue).tag(family)
+                        }
+                    }
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(maxWidth: 140)
+                } else {
+                    Text("Eredita")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            // Style toggles (Bold / Italic / Underline)
+            HStack(spacing: 8) {
+                triStateToggle(title: "B", value: rule.style.isBold)
+                triStateToggle(title: "I", value: rule.style.isItalic)
+                triStateToggle(title: "U", value: rule.style.isUnderline)
+                Spacer()
+                TextField("#colore", text: Binding(
+                    get: { rule.wrappedValue.style.textColorHex ?? "" },
+                    set: { rule.wrappedValue.style.textColorHex = $0.isEmpty ? nil : $0 }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .frame(width: 78)
+                TextField("#sfondo", text: Binding(
+                    get: { rule.wrappedValue.style.backgroundColorHex ?? "" },
+                    set: { rule.wrappedValue.style.backgroundColorHex = $0.isEmpty ? nil : $0 }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .frame(width: 78)
+            }
+
             optionalSliderRow(
                 title: "Dimensione font",
                 value: rule.style.fontSizePt,
@@ -552,6 +657,91 @@ struct PDFEditorSheet: View {
         }
     }
 
+    @ViewBuilder
+    private func conditionRow(rule: Binding<ComponentRule>, index: Int, condition: RuleCondition) -> some View {
+        HStack(spacing: 6) {
+            switch condition {
+            case .textPrefix(let value, let cs):
+                Text("Prefisso:")
+                    .font(.caption2)
+                TextField("es. →★", text: Binding(
+                    get: { value },
+                    set: { newVal in
+                        if index < rule.wrappedValue.conditions.count {
+                            rule.wrappedValue.conditions[index] = .textPrefix(value: newVal, caseSensitive: cs)
+                        }
+                    }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.mini)
+            case .textContains(let value, let cs):
+                Text("Contiene:")
+                    .font(.caption2)
+                TextField("es. NOTA", text: Binding(
+                    get: { value },
+                    set: { newVal in
+                        if index < rule.wrappedValue.conditions.count {
+                            rule.wrappedValue.conditions[index] = .textContains(value: newVal, caseSensitive: cs)
+                        }
+                    }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.mini)
+            case .regex(let pattern):
+                Text("Regex:")
+                    .font(.caption2)
+                TextField("pattern", text: Binding(
+                    get: { pattern },
+                    set: { newVal in
+                        if index < rule.wrappedValue.conditions.count {
+                            rule.wrappedValue.conditions[index] = .regex(pattern: newVal)
+                        }
+                    }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.mini)
+            default:
+                Text(condition.shortDescription)
+                    .font(.caption2)
+                    .foregroundColor(.primary)
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                if index < rule.wrappedValue.conditions.count {
+                    rule.wrappedValue.conditions.remove(at: index)
+                }
+            } label: {
+                Image(systemName: "minus.circle")
+                    .foregroundColor(.secondary)
+            }
+            .buttonStyle(.borderless)
+        }
+    }
+
+    private func triStateToggle(title: String, value: Binding<Bool?>) -> some View {
+        Button {
+            switch value.wrappedValue {
+            case nil: value.wrappedValue = true
+            case true?: value.wrappedValue = false
+            case false?: value.wrappedValue = nil
+            }
+        } label: {
+            Text(title)
+                .font(.caption.weight(value.wrappedValue == true ? .bold : .regular))
+                .frame(width: 24, height: 22)
+                .background(
+                    value.wrappedValue == true
+                        ? SwiftUI.Color.accentColor.opacity(0.25)
+                        : (value.wrappedValue == false ? SwiftUI.Color.red.opacity(0.15) : SwiftUI.Color.clear)
+                )
+                .cornerRadius(4)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+    }
+
     private func optionalSliderRow(
         title: String,
         value: Binding<Double?>,
@@ -598,6 +788,7 @@ struct PDFEditorSheet: View {
         previewError = nil
 
         let preset = presetStore.workingPreset
+        exportViewModel.activePDFPreset = preset
         // Sync global settings back into the active PDF configuration used by the renderer.
         exportViewModel.configurations.pdf.pageSize = preset.global.pageSize
         exportViewModel.configurations.pdf.htmlConfiguration.fontFamily = preset.global.fontFamily

@@ -407,6 +407,10 @@ class ExportViewModel: ObservableObject {
     /// the destination the user picked, so the UI cannot infer it.
     @Published var lastExportArtifactURL: URL?
 
+    /// Optional active custom preset (rules, global typography, N-up attachments).
+    /// When `nil`, the legacy PDF profile path is preserved unchanged.
+    var activePDFPreset: PDFStylePreset?
+
 
     func exportNotes(
         _ notes: [NotesNote],
@@ -691,6 +695,7 @@ class ExportViewModel: ObservableObject {
     func generatePDFPreviewData(for note: NotesNote) async throws -> Data {
         let previewRenderer = ExportViewModel(repository: repository, databasePath: databasePath)
         previewRenderer.configurations = configurations
+        previewRenderer.activePDFPreset = activePDFPreset
         previewRenderer.suppressExportLogMessages = true
 
         let directory = FileManager.default.temporaryDirectory
@@ -862,7 +867,13 @@ class ExportViewModel: ObservableObject {
             if shouldCancel { throw CancellationError() }
 
             let pdfConfig = configurations.pdf
-            let pageSize = pdfConfig.pageSize.dimensions
+            let basePageSize = (activePDFPreset?.global.pageSize ?? pdfConfig.pageSize).dimensions
+            let pageSizeCG: CGSize = {
+                if activePDFPreset?.global.orientation == .landscape {
+                    return CGSize(width: max(basePageSize.width, basePageSize.height), height: min(basePageSize.width, basePageSize.height))
+                }
+                return CGSize(width: basePageSize.width, height: basePageSize.height)
+            }()
             let pdfHTMLConfig = pdfConfig.htmlConfiguration
             var standaloneHTMLConfig = pdfHTMLConfig
             // A final PDF must not rely on images in the temporary staging
@@ -876,13 +887,19 @@ class ExportViewModel: ObservableObject {
                 forPDF: true,
                 attachmentPaths: attachmentPaths,
                 exportDirectory: staging,
-                pdfPageSize: CGSize(width: pageSize.width, height: pageSize.height),
-                pdfMargins: standaloneHTMLConfig.toNSEdgeInsets(),
+                pdfPageSize: pageSizeCG,
+                pdfMargins: activePDFPreset.map {
+                    NSEdgeInsets(
+                        top: $0.global.margins.topPt,
+                        left: $0.global.margins.leftPt,
+                        bottom: $0.global.margins.bottomPt,
+                        right: $0.global.margins.rightPt
+                    )
+                } ?? standaloneHTMLConfig.toNSEdgeInsets(),
                 standalonePDF: true
             )
 
             let stagedPDF = staging.appendingPathComponent("rendered.pdf")
-            let pageSizeCG = CGSize(width: pageSize.width, height: pageSize.height)
             log("Rendering standalone PDF...")
             let paginatedHTML = pdfHTMLWithPageGeometry(html, pageSize: pageSizeCG)
             try await renderPDFHTML(
@@ -893,19 +910,57 @@ class ExportViewModel: ObservableObject {
             )
 
             var stagedPDFForDelivery = stagedPDF
-            if !flatPDFInsertions.isEmpty {
+            if let preset = activePDFPreset,
+               preset.attachments.mode == .inlinePages,
+               !flatPDFInsertions.isEmpty {
+                try Task.checkCancellation()
+                if shouldCancel { throw CancellationError() }
+                if let mergedDocument = PDFDocument(url: stagedPDFForDelivery) {
+                    var appendedPages = 0
+                    var renderedAttachmentIDs = Set<String>()
+                    for insertion in flatPDFInsertions where renderedAttachmentIDs.insert(insertion.attachmentID).inserted {
+                        guard let nUpData = try? PDFAttachmentNUpRenderer.renderNUp(
+                            sourcePDFData: insertion.data,
+                            pagesPerSheet: preset.attachments.pagesPerSheet,
+                            sheetSize: pageSizeCG
+                        ),
+                        let nUpDoc = PDFDocument(data: nUpData) else {
+                            continue
+                        }
+                        for idx in 0..<nUpDoc.pageCount {
+                            if let page = nUpDoc.page(at: idx) {
+                                mergedDocument.insert(page, at: mergedDocument.pageCount)
+                                appendedPages += 1
+                            }
+                        }
+                    }
+                    if appendedPages > 0 {
+                        let mergedURL = staging.appendingPathComponent("rendered-with-nup.pdf")
+                        if mergedDocument.write(to: mergedURL) {
+                            stagedPDFForDelivery = mergedURL
+                            log("Appended \(appendedPages) N-up sheet(s) for attached PDF(s).")
+                        }
+                    }
+                }
+            }
+
+            let shouldEmbedOriginalFiles = activePDFPreset.map {
+                $0.attachments.mode != .inlinePages || $0.attachments.keepOriginalEmbedded
+            } ?? true
+
+            if shouldEmbedOriginalFiles && !flatPDFInsertions.isEmpty {
                 try Task.checkCancellation()
                 if shouldCancel { throw CancellationError() }
                 let attachedPDF = staging.appendingPathComponent("rendered-with-attachments.pdf")
                 let result = try PDFEmbeddedFileWriter.addAttachments(
                     flatPDFInsertions,
-                    to: stagedPDF,
+                    to: stagedPDFForDelivery,
                     writingTo: attachedPDF
                 ) {
                     try Task.checkCancellation()
                     if self.shouldCancel { throw CancellationError() }
                 }
-                guard let renderedDocument = PDFDocument(url: stagedPDF),
+                guard let renderedDocument = PDFDocument(url: stagedPDFForDelivery),
                       result.pageCount == renderedDocument.pageCount else {
                     throw PDFEmbeddedFileWriterError.invalidOutputPDF
                 }
@@ -1951,7 +2006,7 @@ class ExportViewModel: ObservableObject {
                 // and pass zero to NSPrintInfo so it is applied exactly once.
                 embedPageMarginsInCSS: true,
                 showHeader: false,
-                customCSS: """
+                customCSS: (activePDFPreset.map { PDFComponentClassifier.generateCSS(for: $0) + "\n" } ?? "") + """
                 .ane-pdf-attachment-card { display: flex; align-items: center; gap: 10px; max-width: 420px; margin: 9px 0 12px; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 7px; background: #f8fafc; break-inside: avoid; page-break-inside: avoid; }
                 .ane-pdf-attachment-preview { display: block; width: auto; height: auto; max-width: 80px; max-height: 108px; margin: 0 !important; object-fit: contain; border: 1px solid #e5e7eb; border-radius: 3px; box-shadow: none !important; }
                 .ane-pdf-attachment-card figcaption { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 3px 8px; min-width: 0; }
@@ -1960,12 +2015,15 @@ class ExportViewModel: ObservableObject {
                 .ane-pdf-attachment-status { grid-column: 1 / -1; color: #475569; font-size: 7pt; }
                 """
             )
+            let finalBody = activePDFPreset.map {
+                PDFComponentClassifier.classifyHTML(processedHTML, rules: $0.rules)
+            } ?? processedHTML
             return notePDFHTMLDocument(
                 title: note.title,
                 created: dateFormatter.string(from: note.creationDate),
                 modified: dateFormatter.string(from: note.modificationDate),
                 options: options,
-                body: processedHTML
+                body: finalBody
             )
         }
 
