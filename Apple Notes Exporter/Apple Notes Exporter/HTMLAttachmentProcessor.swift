@@ -48,6 +48,7 @@ class HTMLAttachmentProcessor {
     private(set) var embeddedPDFInsertions: [PDFHTMLAttachmentInsertion] = []
     private(set) var unplaceablePDFAttachmentIDs: Set<String> = []
     private var verifiedPDFDataByID: [String: Data] = [:]
+    private var verifiedImageDataByID: [String: Data] = [:]
     private var pdfPreviewDataByID: [String: Data] = [:]
     private var invalidPDFIDs: Set<String> = []
     private var pdfAttachmentMode: PDFAttachmentMode = .previewAndEmbed
@@ -267,6 +268,7 @@ class HTMLAttachmentProcessor {
         linkEmbeddedImages: Bool,
         standalonePDF: Bool = false,
         verifiedPDFDataByID: [String: Data] = [:],
+        verifiedImageDataByID: [String: Data] = [:],
         pdfPreviewDataByID: [String: Data] = [:],
         invalidPDFIDs: Set<String> = [],
         pdfAttachmentMode: PDFAttachmentMode = .previewAndEmbed,
@@ -278,6 +280,7 @@ class HTMLAttachmentProcessor {
         // Store export directory for later use
         self.exportDirectory = exportDirectory
         self.verifiedPDFDataByID = verifiedPDFDataByID
+        self.verifiedImageDataByID = verifiedImageDataByID
         self.pdfPreviewDataByID = pdfPreviewDataByID
         self.invalidPDFIDs = invalidPDFIDs
         self.pdfAttachmentMode = pdfAttachmentMode
@@ -824,6 +827,10 @@ class HTMLAttachmentProcessor {
 
     /// Get base64-encoded image data from database or exported file
     private func getImageData(uuid: String, relativePath: String?) -> Data? {
+        // Prefer pre-fetched, owner-verified bytes in memory (avoids staging path races).
+        if let verified = verifiedImageDataByID[uuid], !verified.isEmpty {
+            return verified
+        }
         // Query for the media blob
         let query = """
         SELECT ZMEDIA

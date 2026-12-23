@@ -78,6 +78,8 @@ struct PDFEditorSheet: View {
     @State private var showThumbnails: Bool = true
     @State private var currentPDFPage: Int = 1
     @State private var totalPDFPages: Int = 0
+    @State private var currentLivePage: Int = 1
+    @State private var totalLivePages: Int = 0
     @State private var selectedTab: InspectorTab = .global
     @State private var activeNoteIndex: Int = 0
     @State private var previewDocument: PDFDocument?
@@ -211,7 +213,7 @@ struct PDFEditorSheet: View {
 
             Spacer(minLength: 12)
 
-            if previewMode == .paginatedPDF && totalPDFPages > 0 {
+            if (previewMode == .paginatedPDF && totalPDFPages > 0) || (previewMode == .live && totalLivePages > 0) {
                 HStack(spacing: 6) {
                     Button {
                         showThumbnails.toggle()
@@ -222,7 +224,7 @@ struct PDFEditorSheet: View {
                     .help(showThumbnails ? "Nascondi miniature" : "Mostra miniature")
                     .foregroundColor(showThumbnails ? .accentColor : .secondary)
 
-                    Text("Pag. \(currentPDFPage) di \(totalPDFPages)")
+                    Text("Pag. \(previewMode == .live ? currentLivePage : currentPDFPage) di \(previewMode == .live ? totalLivePages : totalPDFPages)")
                         .font(.caption.monospacedDigit())
                         .foregroundColor(.secondary)
                         .padding(.horizontal, 6)
@@ -320,6 +322,11 @@ struct PDFEditorSheet: View {
                         margins: presetStore.workingPreset.global.margins,
                         pageSize: presetStore.workingPreset.global.pageSize,
                         orientation: presetStore.workingPreset.global.orientation,
+                        showThumbnails: showThumbnails,
+                        onPageInfoChanged: { current, total in
+                            currentLivePage = current
+                            totalLivePages = total
+                        },
                         onImageLayoutChanged: { change in
                             switch change {
                             case .resize(let indexKey, let widthPercent):
@@ -1398,6 +1405,8 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
     let margins: PDFPageMargins
     let pageSize: PDFConfiguration.PageSize
     let orientation: PDFPageOrientation
+    let showThumbnails: Bool
+    var onPageInfoChanged: ((Int, Int) -> Void)? = nil
     var onImageLayoutChanged: ((ImageLayoutChange) -> Void)? = nil
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
@@ -1405,14 +1414,26 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
         var lastBodyHTML = ""
         var lastCSS = ""
         var lastGeometryKey = ""
+        var lastShowThumbnails: Bool?
         var pendingBodyHTML: String?
         var pendingCSS: String?
         var pendingMargins: PDFPageMargins?
         var pendingPageSize: CGSize?
         var pendingGeometryKey: String?
+        var onPageInfoChanged: ((Int, Int) -> Void)?
         var onImageLayoutChanged: ((ImageLayoutChange) -> Void)?
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.name == "anePageInfo",
+               let payload = message.body as? [String: Any],
+               let current = payload["current"] as? Int,
+               let total = payload["total"] as? Int {
+                DispatchQueue.main.async {
+                    self.onPageInfoChanged?(max(1, current), max(1, total))
+                }
+                return
+            }
+
             guard message.name == "aneImageResize",
                   let payload = message.body as? [String: Any],
                   let index = payload["index"] as? String else {
@@ -1507,6 +1528,8 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.userContentController.add(context.coordinator, name: "aneImageResize")
+        config.userContentController.add(context.coordinator, name: "anePageInfo")
+        context.coordinator.onPageInfoChanged = onPageInfoChanged
         context.coordinator.onImageLayoutChanged = onImageLayoutChanged
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -1515,19 +1538,33 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
             bodyHTML: bodyHTML,
             css: css,
             margins: margins,
-            pageSize: resolvedPageSize
+            pageSize: resolvedPageSize,
+            showThumbnails: showThumbnails
         )
         context.coordinator.isPageLoaded = false
         context.coordinator.lastBodyHTML = bodyHTML
         context.coordinator.lastCSS = css
         context.coordinator.lastGeometryKey = geometryKey
+        context.coordinator.lastShowThumbnails = showThumbnails
         webView.loadHTMLString(shell, baseURL: nil)
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         let coord = context.coordinator
+        coord.onPageInfoChanged = onPageInfoChanged
         coord.onImageLayoutChanged = onImageLayoutChanged
+        if coord.isPageLoaded && coord.lastShowThumbnails != showThumbnails {
+            let displayVal = showThumbnails ? "flex" : "none"
+            webView.evaluateJavaScript("""
+                (function() {
+                    var rail = document.getElementById('ane-thumb-rail');
+                    if (rail) { rail.style.display = '\(displayVal)'; }
+                    if (window.__aneFitSheet) { window.__aneFitSheet(); }
+                })();
+            """, completionHandler: nil)
+            coord.lastShowThumbnails = showThumbnails
+        }
         if coord.lastCSS != css || coord.lastGeometryKey != geometryKey {
             coord.pendingCSS = css
             coord.pendingMargins = margins
@@ -1546,9 +1583,68 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
         return """
         html, body {
             background: #e5e7eb !important;
-            padding: 16px 0 !important;
+            padding: 0 !important;
             margin: 0 !important;
-            overflow-x: hidden !important;
+            height: 100%;
+            overflow: hidden !important;
+        }
+        #ane-shell {
+            display: flex;
+            width: 100%;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #ane-thumb-rail {
+            width: 104px;
+            min-width: 104px;
+            height: 100vh;
+            overflow-y: auto;
+            background: #f3f4f6;
+            border-right: 1px solid #d1d5db;
+            padding: 10px 8px;
+            box-sizing: border-box;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            flex-shrink: 0;
+        }
+        .ane-thumb-item {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 4px;
+            cursor: pointer;
+        }
+        .ane-thumb-box {
+            width: 72px;
+            height: 96px;
+            background: #ffffff;
+            border: 2px solid #cbd5e1;
+            border-radius: 3px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font: 600 13px -apple-system, sans-serif;
+            color: #64748b;
+            box-sizing: border-box;
+        }
+        .ane-thumb-item.active .ane-thumb-box {
+            border-color: #2563eb;
+            color: #2563eb;
+            box-shadow: 0 0 0 1px rgba(37,99,235,0.2);
+        }
+        .ane-thumb-label {
+            font: 500 10px -apple-system, sans-serif;
+            color: #64748b;
+        }
+        #ane-scroll-area {
+            flex: 1;
+            height: 100vh;
+            overflow-y: auto;
+            overflow-x: hidden;
+            padding: 16px 0;
+            box-sizing: border-box;
         }
         #ane-zoom-wrapper {
             display: flex;
@@ -1579,8 +1675,11 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
         """
     }
 
-    private static func makeDocumentHTML(bodyHTML: String, css: String, margins: PDFPageMargins, pageSize: CGSize) -> String {
-        """
+    private static func makeDocumentHTML(bodyHTML: String, css: String, margins: PDFPageMargins, pageSize: CGSize, showThumbnails: Bool) -> String {
+        let widthPt = formatCSSNumber(Double(pageSize.width))
+        let heightPt = formatCSSNumber(Double(pageSize.height))
+        let railDisplay = showThumbnails ? "flex" : "none"
+        return """
         <!DOCTYPE html>
         <html lang="it">
         <head>
@@ -1591,25 +1690,88 @@ private struct LiveHTMLPreviewRepresentable: NSViewRepresentable {
         </style>
         </head>
         <body>
-        <div id="ane-zoom-wrapper">
-        <main class="ane-content" id="ane-content">
-        \(bodyHTML)
-        </main>
+        <div id="ane-shell">
+            <aside id="ane-thumb-rail" style="display:\(railDisplay);"></aside>
+            <div id="ane-scroll-area">
+                <div id="ane-zoom-wrapper">
+                    <main class="ane-content" id="ane-content">
+                    \(bodyHTML)
+                    </main>
+                </div>
+            </div>
         </div>
         <script>
         (function() {
+            var scrollArea = document.getElementById('ane-scroll-area');
+            var rail = document.getElementById('ane-thumb-rail');
+            var sheet = document.getElementById('ane-content');
+            var pageHeightPt = \(heightPt);
+            var pageWidthPt = \(widthPt);
+            var pageHeightPx = pageHeightPt * (96 / 72);
+            var currentReported = { current: 0, total: 0 };
+
+            function postPageInfo(current, total) {
+                if (currentReported.current === current && currentReported.total === total) return;
+                currentReported = { current: current, total: total };
+                if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.anePageInfo) {
+                    window.webkit.messageHandlers.anePageInfo.postMessage({ current: current, total: total });
+                }
+            }
+
+            function rebuildThumbnails() {
+                if (!sheet || !rail) return;
+                var total = Math.max(1, Math.ceil((sheet.scrollHeight || pageHeightPx) / pageHeightPx));
+                var zoom = parseFloat(sheet.style.zoom) || 1;
+                var scaledPageH = pageHeightPx * zoom;
+                var current = Math.min(total, Math.max(1, Math.floor((scrollArea.scrollTop + scaledPageH * 0.25) / scaledPageH) + 1));
+
+                if (rail.children.length !== total) {
+                    rail.innerHTML = '';
+                    var aspect = Math.max(0.55, Math.min(1.5, pageHeightPt / pageWidthPt));
+                    var thumbH = Math.round(72 * aspect);
+                    for (var i = 1; i <= total; i++) {
+                        (function(pageNum) {
+                            var item = document.createElement('div');
+                            item.className = 'ane-thumb-item' + (pageNum === current ? ' active' : '');
+                            var box = document.createElement('div');
+                            box.className = 'ane-thumb-box';
+                            box.style.height = thumbH + 'px';
+                            box.textContent = String(pageNum);
+                            var label = document.createElement('div');
+                            label.className = 'ane-thumb-label';
+                            label.textContent = 'Pag. ' + pageNum;
+                            item.appendChild(box);
+                            item.appendChild(label);
+                            item.addEventListener('click', function() {
+                                var z = parseFloat(sheet.style.zoom) || 1;
+                                scrollArea.scrollTo({ top: (pageNum - 1) * pageHeightPx * z, behavior: 'smooth' });
+                            });
+                            rail.appendChild(item);
+                        })(i);
+                    }
+                } else {
+                    for (var j = 0; j < rail.children.length; j++) {
+                        rail.children[j].classList.toggle('active', (j + 1) === current);
+                    }
+                }
+                postPageInfo(current, total);
+            }
+
             function fitSheet() {
-                var sheet = document.getElementById('ane-content');
-                if (!sheet) return;
+                if (!sheet || !scrollArea) return;
                 sheet.style.zoom = '1';
-                var available = Math.max(200, document.documentElement.clientWidth - 28);
+                var available = Math.max(200, scrollArea.clientWidth - 28);
                 var natural = sheet.offsetWidth || 794;
                 var scale = Math.min(1, available / natural);
                 sheet.style.zoom = String(scale);
+                rebuildThumbnails();
             }
+            window.__aneFitSheet = fitSheet;
             window.addEventListener('resize', fitSheet);
             window.addEventListener('load', fitSheet);
-            new MutationObserver(fitSheet).observe(document.getElementById('ane-preset-css'), { childList: true, characterData: true, subtree: true });
+            scrollArea.addEventListener('scroll', rebuildThumbnails);
+            new MutationObserver(function() { setTimeout(fitSheet, 10); }).observe(document.getElementById('ane-preset-css'), { childList: true, characterData: true, subtree: true });
+            new MutationObserver(function() { setTimeout(rebuildThumbnails, 30); }).observe(sheet, { childList: true, subtree: true });
             fitSheet();
 
             // Word-like interactive click-and-drag corner resize, fixed alignment toolbar, and X-axis drag.

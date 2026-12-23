@@ -311,6 +311,7 @@ class ExportViewModel: ObservableObject {
     /// reported without inflating the final partial-failure count.
     private var flatPDFIncompleteAttachmentIDs: Set<String> = []
     private var flatPDFVerifiedDataByID: [String: Data] = [:]
+    private var flatVerifiedImageDataByID: [String: Data] = [:]
     private var flatPDFPreviewDataByID: [String: Data] = [:]
     private var flatPDFInvalidPDFIDs: Set<String> = []
     private var flatPDFPageCountsByID: [String: Int] = [:]
@@ -882,6 +883,7 @@ class ExportViewModel: ObservableObject {
         let bundle = try await loadVerifiedPDFBundle(for: note, needPreviews: needPDFThumbnails)
 
         let previousVerified = flatPDFVerifiedDataByID
+        let previousVerifiedImages = flatVerifiedImageDataByID
         let previousPreviews = flatPDFPreviewDataByID
         let previousInvalid = flatPDFInvalidPDFIDs
         let previousPageCounts = flatPDFPageCountsByID
@@ -890,6 +892,7 @@ class ExportViewModel: ObservableObject {
         let previousAttachmentMode = configurations.pdf.attachmentMode
         defer {
             flatPDFVerifiedDataByID = previousVerified
+            flatVerifiedImageDataByID = previousVerifiedImages
             flatPDFPreviewDataByID = previousPreviews
             flatPDFInvalidPDFIDs = previousInvalid
             flatPDFPageCountsByID = previousPageCounts
@@ -907,10 +910,17 @@ class ExportViewModel: ObservableObject {
         configurations.pdf.attachmentMode = (mode == .previewCardAndEmbed) ? .previewAndEmbed : .embedOnly
 
         var attachmentPaths: [String: String] = [:]
+        var verifiedImages: [String: Data] = [:]
         let inlineImageAttachments = note.attachments.filter {
             HTMLAttachmentProcessor.isInlineImageType($0.typeUTI)
                 && $0.typeUTI != "com.apple.notes.gallery"
         }
+        for imgAtt in inlineImageAttachments {
+            if let data = try? await repository.fetchAttachment(id: imgAtt.id, ownedByNoteID: note.id), !data.isEmpty {
+                verifiedImages[imgAtt.id] = data
+            }
+        }
+        flatVerifiedImageDataByID = verifiedImages
         if !inlineImageAttachments.isEmpty {
             let result = try await exportNoteAttachments(
                 inlineImageAttachments,
@@ -2277,6 +2287,7 @@ class ExportViewModel: ObservableObject {
             && HTMLAttachmentProcessor.containsAttachmentMarkers(in: linkRewrittenBody)
         if !note.attachments.isEmpty || hasStandalonePDFMarkers {
             let verifiedPDFData = standalonePDF ? flatPDFVerifiedDataByID : [:]
+            let verifiedImageData = standalonePDF ? flatVerifiedImageDataByID : [:]
             let previewPDFData = standalonePDF ? flatPDFPreviewDataByID : [:]
             let invalidPDFIDs = standalonePDF ? flatPDFInvalidPDFIDs : []
             let pdfAttachmentMode = configurations.pdf.attachmentMode
@@ -2309,6 +2320,7 @@ class ExportViewModel: ObservableObject {
                     linkEmbeddedImages: linkEmbeddedImages,
                     standalonePDF: standalonePDF,
                     verifiedPDFDataByID: verifiedPDFData,
+                    verifiedImageDataByID: verifiedImageData,
                     pdfPreviewDataByID: previewPDFData,
                     invalidPDFIDs: invalidPDFIDs,
                     pdfAttachmentMode: pdfAttachmentMode,
